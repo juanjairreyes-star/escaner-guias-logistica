@@ -17,6 +17,10 @@ const db = firebase.firestore();
 const COL_GUIAS = 'guias';
 const COL_REGISTRO = 'registro';
 const DOC_RESUMEN = 'meta/resumen';
+// Guías vigiladas: al escanearlas suena una alarma. Vive en su propio
+// documento, así que no toca las guías ni el historial de escaneos.
+const DOC_ALERTAS = 'meta/alertas';
+const CACHE_ALERTAS = 'crsAlertas';
 
 const ACCENTS = {
   'PALET 01': 'var(--loc-palet01)',
@@ -44,6 +48,11 @@ function calcularUbicacion(pesoTotal, tipoCliente) {
 
 function limpiarNombre(n) {
   return String(n || '').trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
+// Igual que en escanearAwb: sin espacios a los lados y en mayúsculas
+function normalizarAwb(s) {
+  return String(s == null ? '' : s).trim().toUpperCase();
 }
 
 function escapeHtml(str) {
@@ -76,6 +85,12 @@ let html5QrCode = null;
 let camaraActiva = false;
 let archivadosAbiertos = false;
 let mesesAbiertos = null;
+let alertas = {};             // AWB → { motivo, creadoPor, creado, escaneos, ultimoEscaneo, ultimoOperador }
+let alertasCargadas = false;  // true cuando llegó la lista desde Firestore
+let alertasError = '';
+let escuchandoAlertas = false;
+let alarmaTimer = null;
+let alarmaFin = null;
 
 const MESES_ES = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
 
@@ -155,7 +170,23 @@ const els = {
   importPreview: document.getElementById('importPreview'),
   importPrevisualizarBtn: document.getElementById('importPrevisualizarBtn'),
   importCargarBtn: document.getElementById('importCargarBtn'),
-  importLog: document.getElementById('importLog')
+  importLog: document.getElementById('importLog'),
+  tabAlertas: document.getElementById('tabAlertas'),
+  alertasBadge: document.getElementById('alertasBadge'),
+  alertasTextarea: document.getElementById('alertasTextarea'),
+  alertasMotivo: document.getElementById('alertasMotivo'),
+  alertasAgregarBtn: document.getElementById('alertasAgregarBtn'),
+  alertasProbarBtn: document.getElementById('alertasProbarBtn'),
+  alertasMsg: document.getElementById('alertasMsg'),
+  alertasLista: document.getElementById('alertasLista'),
+  alertasQuitarTodasBtn: document.getElementById('alertasQuitarTodasBtn'),
+  alertaBanner: document.getElementById('alertaBanner'),
+  alertaBannerMotivo: document.getElementById('alertaBannerMotivo'),
+  alarmaOverlay: document.getElementById('alarmaOverlay'),
+  alarmaAwb: document.getElementById('alarmaAwb'),
+  alarmaMotivo: document.getElementById('alarmaMotivo'),
+  alarmaDetalle: document.getElementById('alarmaDetalle'),
+  alarmaOk: document.getElementById('alarmaOk')
 };
 
 // ============================================
@@ -163,10 +194,24 @@ const els = {
 // ============================================
 let audioCtx = null;
 
+function obtenerAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+
+// Los navegadores solo dejan sonar audio después de un toque o una tecla.
+// Lo activamos en cada interacción para que la alarma suene también cuando
+// el código llega por la cámara (que no cuenta como toque).
+function desbloquearAudio() {
+  try { obtenerAudio(); } catch (e) { /* sin audio */ }
+}
+document.addEventListener('pointerdown', desbloquearAudio, true);
+document.addEventListener('keydown', desbloquearAudio, true);
+
 function beep(exito) {
   try {
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+    obtenerAudio();
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
     osc.connect(gain);
@@ -207,6 +252,7 @@ function hideError() { els.errorMsg.hidden = true; }
 
 function hideResult() {
   els.result.hidden = true;
+  els.alertaBanner.hidden = true;
   currentAwb = null;
   currentCaja = null;
   currentGuia = null;
@@ -424,6 +470,7 @@ function renderResultado(data) {
 
   els.dataAwb.textContent = g.awb;
   els.dataManifiesto.textContent = textoManifiesto(g.manifiesto);
+  pintarBannerAlerta(g.awb);
   els.dataCliente.textContent = g.cliente || '—';
   els.dataPeso.textContent = (typeof g.pesoTotal === 'number' ? g.pesoTotal.toFixed(2) : g.pesoTotal) + ' kg';
   els.dataTipo.textContent = g.tipoCliente;
@@ -511,20 +558,28 @@ async function procesarEscaneo(awb) {
     return;
   }
 
+  // ¿Es una guía vigilada? Se revisa contra la lista en memoria,
+  // así que no cuesta lecturas extra a Firestore.
+  const awbNorm = normalizarAwb(awb);
+  const alerta = alertas[awbNorm];
+
   els.btnBuscar.disabled = true;
   els.btnBuscar.textContent = 'Buscando…';
 
   try {
     const data = await escanearAwb(awb, operador);
     if (!data.ok) {
-      feedback(false);
+      if (alerta) dispararAlertaGuia(awbNorm, alerta, 'No está en ningún manifiesto importado: el escaneo no se registró.', operador);
+      else feedback(false);
       showError(data.error);
       return;
     }
     els.awbInput.value = '';
     renderResultado(data);
+    if (alerta) dispararAlertaGuia(awbNorm, alerta, detalleAlerta(data), operador);
   } catch (err) {
-    feedback(false);
+    if (alerta) dispararAlertaGuia(awbNorm, alerta, 'Error de conexión: el escaneo no se registró.', null);
+    else feedback(false);
     showError('Error de conexión. Intenta de nuevo.');
     console.error(err);
   } finally {
@@ -535,6 +590,7 @@ async function procesarEscaneo(awb) {
 
 els.manualForm.addEventListener('submit', (e) => {
   e.preventDefault();
+  if (!els.alarmaOverlay.hidden) return;   // primero hay que tocar ENTENDIDO
   const awb = els.awbInput.value.trim();
   if (awb) procesarEscaneo(awb);
 });
@@ -629,6 +685,7 @@ async function buscarCliente(nombre) {
 function renderItemGuia(g, contexto) {
   const completa = g.completa || false;
   const cajaActual = g.cajasEscaneadas || 0;
+  const alerta = alertas[normalizarAwb(g.awb)];
   const estadoTexto = completa
     ? escapeHtml(resumenUbicaciones(g))
     : (cajaActual > 0
@@ -640,6 +697,7 @@ function renderItemGuia(g, contexto) {
       parseFloat(g.pesoTotal).toFixed(2) + ' kg · ' + escapeHtml(g.tipoCliente) + '</div>' +
     '<span class="cliente-item__estado" data-estado="' + (completa ? 'completa' : 'pendiente') + '">' +
       estadoTexto + '</span>' +
+    (alerta ? '<span class="cliente-item__alerta">⚠ Alerta: ' + escapeHtml(alerta.motivo || 'sin motivo') + '</span>' : '') +
     '</div>';
 }
 
@@ -1449,6 +1507,356 @@ els.importCargarBtn.addEventListener('click', async () => {
 });
 
 // ============================================
+// ALERTAS DE GUÍAS ESPECÍFICAS
+// Lista de AWB vigilados en el documento meta/alertas. Cuando se escanea
+// uno, suena una alarma y aparece un aviso rojo que solo se cierra
+// tocando ENTENDIDO. El escaneo se registra normal: esto NO modifica las
+// guías ni el historial; solo anota en meta/alertas cuántas veces se
+// escaneó la guía vigilada, cuándo y quién.
+// ============================================
+const MSG_PERMISO_ALERTAS = 'Firestore no dio permiso para usar meta/alertas. ' +
+  'Revisa las reglas de seguridad: deben permitir leer y escribir en la colección meta.';
+
+function fechaHoraCorta(ts) {
+  const d = ts && ts.toDate ? ts.toDate() : null;
+  if (!d) return '';
+  const p = n => String(n).padStart(2, '0');
+  return d.getDate() + ' ' + MESES_ES[d.getMonth()].slice(0, 3) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+// --- Sonido y aviso ---
+function sonarSirena() {
+  try {
+    const ctx = obtenerAudio();
+    const t0 = ctx.currentTime + 0.02;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    gain.gain.setValueAtTime(0.18, t0);
+    for (let i = 0; i < 4; i++) osc.frequency.setValueAtTime(i % 2 ? 640 : 1000, t0 + i * 0.24);
+    gain.gain.setValueAtTime(0.18, t0 + 0.92);
+    gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.98);
+    osc.start(t0);
+    osc.stop(t0 + 1);
+  } catch (e) { /* audio no disponible */ }
+}
+
+function detenerSonidoAlarma() {
+  clearInterval(alarmaTimer);
+  clearTimeout(alarmaFin);
+  alarmaTimer = null;
+  alarmaFin = null;
+  if (navigator.vibrate) navigator.vibrate(0);
+}
+
+function activarAlarma(awb, info, detalle) {
+  clearTimeout(overlayTimer);
+  els.confirmOverlay.hidden = true;
+  els.alarmaAwb.textContent = awb;
+  els.alarmaMotivo.textContent = (info && info.motivo) ? info.motivo : 'Sin motivo indicado';
+  els.alarmaDetalle.textContent = detalle || '';
+  els.alarmaOverlay.hidden = false;
+
+  // Sin foco en ningún campo: así la pistola no cierra el aviso por error
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+
+  detenerSonidoAlarma();
+  const ciclo = () => {
+    sonarSirena();
+    if (navigator.vibrate) navigator.vibrate([300, 100, 300, 100, 300]);
+  };
+  ciclo();
+  alarmaTimer = setInterval(ciclo, 1300);
+  alarmaFin = setTimeout(detenerSonidoAlarma, 20000);  // el sonido para a los 20 s; el aviso sigue
+}
+
+function cerrarAlarma() {
+  detenerSonidoAlarma();
+  els.alarmaOverlay.hidden = true;
+  if (!els.tabEscanear.hidden) els.awbInput.focus();
+}
+
+els.alarmaOk.addEventListener('click', cerrarAlarma);
+
+function pintarBannerAlerta(awb) {
+  const info = alertas[normalizarAwb(awb)];
+  if (!info) { els.alertaBanner.hidden = true; return; }
+  els.alertaBannerMotivo.textContent = info.motivo || 'Sin motivo indicado';
+  els.alertaBanner.hidden = false;
+}
+
+function detalleAlerta(data) {
+  const g = data.guia;
+  const partes = [];
+  if (g.manifiesto) partes.push('Manifiesto ' + textoManifiesto(g.manifiesto));
+  partes.push(data.registrado
+    ? 'Caja ' + data.cajaActual + '/' + data.cajasTotal + ' registrada en ' + g.ubicacionSugerida
+    : 'La guía ya estaba completa');
+  return partes.join(' · ');
+}
+
+function dispararAlertaGuia(awb, info, detalle, operador) {
+  activarAlarma(awb, info, detalle);
+  if (operador) registrarDeteccion(awb, operador);
+}
+
+// Anota la detección solo dentro de meta/alertas. Usa una transacción para
+// no "revivir" una alerta que alguien acaba de quitar desde otro equipo.
+async function registrarDeteccion(awb, operador) {
+  const ref = db.doc(DOC_ALERTAS);
+  const FP = firebase.firestore.FieldPath;
+  const FV = firebase.firestore.FieldValue;
+  try {
+    await db.runTransaction(async (tx) => {
+      const doc = await tx.get(ref);
+      const lista = doc.exists ? (doc.data().guias || {}) : {};
+      if (!lista[awb]) return;
+      tx.update(ref,
+        new FP('guias', awb, 'escaneos'), FV.increment(1),
+        new FP('guias', awb, 'ultimoEscaneo'), FV.serverTimestamp(),
+        new FP('guias', awb, 'ultimoOperador'), operador);
+    });
+  } catch (e) {
+    console.warn('No se pudo anotar la detección de la alerta:', e);
+  }
+}
+
+// --- Lista en vivo (todos los equipos ven los mismos cambios) ---
+function actualizarBadgeAlertas() {
+  const n = Object.keys(alertas).length;
+  els.alertasBadge.textContent = n;
+  els.alertasBadge.hidden = n === 0;
+}
+
+// Copia mínima en el equipo: si la conexión tarda, la alarma igual funciona
+function cargarAlertasCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_ALERTAS) || 'null');
+    if (c && typeof c === 'object' && !alertasCargadas) {
+      alertas = c;
+      actualizarBadgeAlertas();
+    }
+  } catch (e) { /* sin copia local */ }
+}
+
+function guardarAlertasCache() {
+  try {
+    const mini = {};
+    Object.keys(alertas).forEach(a => { mini[a] = { motivo: alertas[a].motivo || '' }; });
+    localStorage.setItem(CACHE_ALERTAS, JSON.stringify(mini));
+  } catch (e) { /* sin copia local */ }
+}
+
+function escucharAlertas() {
+  if (escuchandoAlertas) return;
+  escuchandoAlertas = true;
+  db.doc(DOC_ALERTAS).onSnapshot(doc => {
+    alertas = (doc.exists && doc.data().guias) || {};
+    alertasCargadas = true;
+    alertasError = '';
+    guardarAlertasCache();
+    actualizarBadgeAlertas();
+    if (!els.tabAlertas.hidden) renderAlertas();
+  }, err => {
+    escuchandoAlertas = false;
+    alertasError = err && err.code === 'permission-denied'
+      ? MSG_PERMISO_ALERTAS
+      : 'No se pudo cargar la lista de alertas. Revisa la conexión.';
+    console.warn(err);
+    if (!els.tabAlertas.hidden) renderAlertas();
+  });
+}
+
+function renderAlertas() {
+  const awbs = Object.keys(alertas);
+  let html = '';
+
+  if (alertasError) {
+    html += '<p class="error">' + escapeHtml(alertasError) + '</p>';
+  } else if (!alertasCargadas) {
+    html += '<p class="cliente-loading">' + (awbs.length
+      ? 'Conectando… se muestra la última lista guardada en este equipo.'
+      : 'Cargando alertas…') + '</p>';
+  }
+
+  els.alertasQuitarTodasBtn.hidden = !(alertasCargadas && awbs.length);
+
+  if (!awbs.length) {
+    if (alertasCargadas) html += '<p class="cliente-empty">No hay guías con alerta.</p>';
+    els.alertasLista.innerHTML = html;
+    return;
+  }
+
+  // Las recién agregadas primero
+  const seg = ts => (ts && ts.seconds) ? ts.seconds : Infinity;
+  awbs.sort((a, b) => (seg(alertas[b].creado) - seg(alertas[a].creado)) || a.localeCompare(b));
+
+  html += '<p class="cliente-total">' + awbs.length + ' guía(s) con alerta</p>';
+  html += awbs.map(a => {
+    const x = alertas[a] || {};
+    const escaneos = x.escaneos || 0;
+    const estado = escaneos > 0
+      ? 'Escaneada ' + escaneos + (escaneos === 1 ? ' vez' : ' veces') +
+        (x.ultimoEscaneo ? ' · última ' + fechaHoraCorta(x.ultimoEscaneo) : '') +
+        (x.ultimoOperador ? ' por ' + x.ultimoOperador : '')
+      : 'Aún no escaneada';
+    const alta = 'Agregada' + (x.creado ? ' el ' + fechaHoraCorta(x.creado) : '') +
+      (x.creadoPor ? ' por ' + x.creadoPor : '');
+    return '<div class="alerta-item" data-escaneada="' + (escaneos > 0) + '">' +
+      '<div class="alerta-item__fila">' +
+        '<span class="alerta-item__awb">' + escapeHtml(a) + '</span>' +
+        '<button type="button" class="alerta-item__quitar" data-quitar-alerta="' + encodeURIComponent(a) + '">Quitar</button>' +
+      '</div>' +
+      '<div class="alerta-item__motivo">' + escapeHtml(x.motivo || 'Sin motivo indicado') + '</div>' +
+      '<div class="alerta-item__meta">' + escapeHtml(alta) + '</div>' +
+      '<span class="alerta-item__estado">' + escapeHtml(estado) + '</span>' +
+    '</div>';
+  }).join('');
+
+  els.alertasLista.innerHTML = html;
+}
+
+// --- Agregar / quitar ---
+function mensajeAlertas(texto, tipo) {
+  els.alertasMsg.textContent = texto;
+  els.alertasMsg.dataset.tipo = tipo || 'ok';
+  els.alertasMsg.hidden = !texto;
+}
+
+// Acepta: una guía por línea, varias separadas por espacios/comas, o dos
+// columnas pegadas desde Sheets (AWB <tab> motivo).
+function parsearAlertas(texto, motivoGeneral) {
+  const validas = {};
+  const ignoradas = [];
+  normalizarLineas(texto || '').forEach(linea => {
+    if (!linea.trim()) return;
+    let tokens;
+    let motivo = motivoGeneral;
+    if (linea.indexOf('\t') !== -1) {
+      const cols = linea.split('\t');
+      tokens = [cols[0]];
+      const m = cols.slice(1).join(' ').trim();
+      if (m) motivo = m;
+    } else {
+      tokens = linea.split(/[\s,;]+/);
+    }
+    tokens.forEach(t => {
+      const awb = normalizarAwb(t);
+      if (!awb || awb === 'AWB') return;
+      if (!/^[A-Z0-9][A-Z0-9._-]{1,39}$/.test(awb)) { ignoradas.push(t.trim()); return; }
+      if (!(awb in validas)) validas[awb] = (motivo || '').slice(0, 120);
+    });
+  });
+  return { validas, ignoradas };
+}
+
+async function agregarAlertas() {
+  const r = parsearAlertas(els.alertasTextarea.value, els.alertasMotivo.value.trim());
+  const awbs = Object.keys(r.validas);
+  if (!awbs.length) {
+    mensajeAlertas(r.ignoradas.length
+      ? 'Ninguna guía válida. Revisa: ' + r.ignoradas.slice(0, 5).join(', ')
+      : 'Escribe al menos una guía.', 'error');
+    return;
+  }
+
+  const operador = els.operadorInput.value.trim() || 'SIN NOMBRE';
+  const ref = db.doc(DOC_ALERTAS);
+  els.alertasAgregarBtn.disabled = true;
+  els.alertasAgregarBtn.textContent = 'Guardando…';
+
+  try {
+    // Transacción: lee la lista real para no pisar una alerta que ya existe
+    const res = await db.runTransaction(async (tx) => {
+      const doc = await tx.get(ref);
+      const actuales = doc.exists ? (doc.data().guias || {}) : {};
+      const nuevas = {};
+      const repetidas = [];
+      awbs.forEach(a => {
+        if (actuales[a]) { repetidas.push(a); return; }
+        nuevas[a] = {
+          motivo: r.validas[a],
+          creadoPor: operador,
+          creado: firebase.firestore.FieldValue.serverTimestamp(),
+          escaneos: 0
+        };
+      });
+      if (Object.keys(nuevas).length) tx.set(ref, { guias: nuevas }, { merge: true });
+      return { agregadas: Object.keys(nuevas).length, repetidas: repetidas };
+    });
+
+    let texto = res.agregadas
+      ? '✅ ' + res.agregadas + (res.agregadas === 1 ? ' alerta agregada.' : ' alertas agregadas.')
+      : 'No se agregó nada nuevo.';
+    if (res.repetidas.length) {
+      texto += ' Ya estaban en la lista: ' + res.repetidas.slice(0, 5).join(', ') +
+        (res.repetidas.length > 5 ? '…' : '') + '.';
+    }
+    if (r.ignoradas.length) {
+      texto += ' Se ignoró (formato no válido): ' + r.ignoradas.slice(0, 5).join(', ') +
+        (r.ignoradas.length > 5 ? '…' : '') + '.';
+    }
+    mensajeAlertas(texto, res.agregadas ? 'ok' : 'error');
+    if (res.agregadas) {
+      els.alertasTextarea.value = '';
+      els.alertasMotivo.value = '';
+    }
+  } catch (err) {
+    mensajeAlertas(err && err.code === 'permission-denied'
+      ? MSG_PERMISO_ALERTAS
+      : 'No se pudo guardar: ' + (err && err.message ? err.message : err), 'error');
+    console.error(err);
+  } finally {
+    els.alertasAgregarBtn.disabled = false;
+    els.alertasAgregarBtn.textContent = 'Agregar alertas';
+  }
+}
+
+async function quitarAlerta(awb, boton) {
+  if (!confirm('¿Quitar la alerta de la guía ' + awb + '?')) return;
+  boton.disabled = true;
+  try {
+    await db.doc(DOC_ALERTAS).update(
+      new firebase.firestore.FieldPath('guias', awb),
+      firebase.firestore.FieldValue.delete()
+    );
+    mensajeAlertas('Alerta de ' + awb + ' quitada.', 'ok');
+  } catch (err) {
+    mensajeAlertas(err && err.code === 'permission-denied'
+      ? MSG_PERMISO_ALERTAS : 'No se pudo quitar: ' + err.message, 'error');
+    boton.disabled = false;
+  }
+}
+
+async function quitarTodasAlertas() {
+  const n = Object.keys(alertas).length;
+  if (!n) return;
+  if (!confirm('¿Quitar las ' + n + ' alertas?\n\nSolo se borra la lista de alertas; las guías y su historial no cambian.')) return;
+  els.alertasQuitarTodasBtn.disabled = true;
+  try {
+    await db.doc(DOC_ALERTAS).update({ guias: {} });
+    mensajeAlertas('Se quitaron todas las alertas.', 'ok');
+  } catch (err) {
+    mensajeAlertas(err && err.code === 'permission-denied'
+      ? MSG_PERMISO_ALERTAS : 'No se pudo quitar: ' + err.message, 'error');
+  } finally {
+    els.alertasQuitarTodasBtn.disabled = false;
+  }
+}
+
+els.alertasAgregarBtn.addEventListener('click', agregarAlertas);
+els.alertasQuitarTodasBtn.addEventListener('click', quitarTodasAlertas);
+els.alertasProbarBtn.addEventListener('click', () => {
+  activarAlarma('PRUEBA', { motivo: 'Así suena y se ve la alarma' }, 'Es una prueba: no se registró nada.');
+});
+els.alertasLista.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-quitar-alerta]');
+  if (btn) quitarAlerta(decodeURIComponent(btn.dataset.quitarAlerta), btn);
+});
+
+// ============================================
 // TABS
 // ============================================
 els.tabs.forEach(tab => {
@@ -1460,9 +1868,11 @@ els.tabs.forEach(tab => {
     els.tabCliente.hidden     = activo !== 'cliente';
     els.tabManifiestos.hidden = activo !== 'manifiestos';
     els.tabImportar.hidden    = activo !== 'importar';
+    els.tabAlertas.hidden     = activo !== 'alertas';
     if (activo !== 'escanear' && camaraActiva) detenerCamara();
     if (activo === 'escanear') els.awbInput.focus();
     if (activo === 'manifiestos') buscarManifiestos();
+    if (activo === 'alertas') renderAlertas();
   });
 });
 
@@ -1474,6 +1884,7 @@ auth.onAuthStateChanged(user => {
     setStatus('ok');
     actualizarProgreso();
     migrarCampoArchivado();
+    escucharAlertas();
   }
 });
 
@@ -1483,6 +1894,7 @@ auth.signInAnonymously().catch(err => {
 });
 
 cargarOperador();
+cargarAlertasCache();
 if (els.importFecha) els.importFecha.value = hoyISO();
 els.awbInput.focus();
 setInterval(actualizarProgreso, 30000);

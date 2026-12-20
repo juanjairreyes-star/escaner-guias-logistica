@@ -12,6 +12,7 @@
   --loc-estante04: #4fc3d9;
   --loc-piso: #e5555c;
   --loc-garaje: #a98bf0;
+  --alerta: #ff3b47;
   --loc-revisar: #b0b6c0;
 
   --font-display: "Space Grotesk", sans-serif;
@@ -42,7 +43,7 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); f
 
 /* --- Tabs --- */
 .tabs { display: flex; border-bottom: 1px solid var(--border); }
-.tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-muted); font-family: var(--font-body); font-weight: 600; font-size: 12px; padding: 11px 4px; cursor: pointer; transition: color 150ms ease, border-color 150ms ease; }
+.tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-muted); font-family: var(--font-body); font-weight: 600; font-size: 12px; padding: 11px 2px; cursor: pointer; white-space: nowrap; transition: color 150ms ease, border-color 150ms ease; }
 .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--loc-estante04); }
 
 /* --- Progreso --- */
@@ -227,3 +228,52 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); f
 
 /* --- Dia junto al nombre del manifiesto --- */
 .manifiesto-item__dia { font-family: var(--font-body); font-size: 12px; font-weight: 400; color: var(--text-muted); margin-left: 8px; }
+
+/* --- Alertas de guías específicas --- */
+.tab__badge[hidden] { display: none; }
+.tab__badge { display: inline-block; min-width: 16px; margin-left: 2px; padding: 0 5px; border-radius: 999px; background: var(--alerta); color: #fff; font-family: var(--font-mono); font-size: 10px; line-height: 15px; text-align: center; vertical-align: 1px; }
+
+.btn--alerta { background: var(--alerta); color: #fff; }
+.btn--alerta:disabled, .btn--ghost:disabled { opacity: 0.6; cursor: wait; }
+.import-textarea--corto { min-height: 100px; }
+.alertas-motivo { width: 100%; font-family: var(--font-body); }
+.alertas-msg[hidden] { display: none; }
+.alertas-msg { font-family: var(--font-mono); font-size: 12px; line-height: 1.5; margin: 0; color: var(--loc-palet01); }
+.alertas-msg[data-tipo="error"] { color: var(--alerta); }
+
+.alertas-cabecera { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 4px; }
+.alertas-cabecera__titulo { font-family: var(--font-display); font-weight: 700; font-size: 15px; }
+.alertas-quitar[hidden] { display: none; }
+.alertas-quitar, .alerta-item__quitar { background: none; border: 1px solid var(--border); color: var(--text-muted); font-family: var(--font-body); font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; cursor: pointer; white-space: nowrap; transition: border-color 150ms, color 150ms; }
+.alertas-quitar:hover, .alerta-item__quitar:hover { border-color: var(--alerta); color: var(--alerta); }
+.alertas-quitar:disabled, .alerta-item__quitar:disabled { opacity: 0.5; cursor: wait; }
+
+.alerta-item { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--alerta); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.alerta-item__fila { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.alerta-item__awb { font-family: var(--font-mono); font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.alerta-item__motivo { font-size: 13px; color: var(--text); }
+.alerta-item__meta { font-size: 11px; color: var(--text-muted); }
+.alerta-item__estado { align-self: flex-start; font-family: var(--font-mono); font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px; margin-top: 2px; color: var(--text-muted); background: var(--surface-raised); }
+.alerta-item[data-escaneada="true"] .alerta-item__estado { color: var(--alerta); background: rgba(255,59,71,0.14); }
+
+.cliente-item__alerta { align-self: flex-start; font-family: var(--font-mono); font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px; color: var(--alerta); background: rgba(255,59,71,0.14); }
+
+.alerta-banner[hidden] { display: none; }
+.alerta-banner { display: flex; flex-direction: column; gap: 2px; background: rgba(255,59,71,0.14); border: 1px solid var(--alerta); border-radius: var(--radius); padding: 12px 14px; }
+.alerta-banner__titulo { font-family: var(--font-display); font-weight: 700; font-size: 16px; letter-spacing: 0.02em; color: var(--alerta); }
+.alerta-banner__motivo { font-size: 13px; color: var(--text); }
+
+/* Alarma a pantalla completa (parpadeo de 1 vez por segundo) */
+.alarma-overlay[hidden] { display: none; }
+.alarma-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(150,12,24,0.94); animation: alarmaParpadeo 1s steps(1, end) infinite; }
+@keyframes alarmaParpadeo { 0% { background: rgba(170,14,28,0.94); } 50% { background: rgba(40,6,10,0.94); } }
+.alarma-overlay__card { width: 100%; max-width: 400px; background: var(--surface); border: 2px solid var(--alerta); border-radius: 16px; padding: 26px 22px 22px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; box-shadow: 0 0 0 6px rgba(255,59,71,0.25); animation: stamp 260ms cubic-bezier(0.2,0.8,0.3,1); }
+.alarma-overlay__icono { font-size: 44px; line-height: 1; color: var(--alerta); }
+.alarma-overlay__titulo { font-family: var(--font-display); font-weight: 700; font-size: 24px; color: var(--alerta); }
+.alarma-overlay__awb { font-family: var(--font-mono); font-weight: 600; font-size: 28px; color: var(--text); overflow-wrap: anywhere; }
+.alarma-overlay__motivo { font-size: 16px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.alarma-overlay__detalle { font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+.alarma-overlay__btn { margin-top: 10px; width: 100%; background: var(--alerta); color: #fff; font-size: 16px; padding: 16px; letter-spacing: 0.04em; }
+@media (prefers-reduced-motion: reduce) { .alarma-overlay, .alarma-overlay__card { animation: none; } }
+/* Pantallas muy angostas: 5 pestañas con un poco de aire */
+@media (max-width: 345px) { .tab { font-size: 11px; } }

@@ -29,6 +29,7 @@
       <button class="tab" data-tab="cliente" role="tab" aria-selected="false" type="button">Por cliente</button>
       <button class="tab" data-tab="manifiestos" role="tab" aria-selected="false" type="button">Manifiestos</button>
       <button class="tab" data-tab="importar" role="tab" aria-selected="false" type="button">Importar</button>
+      <button class="tab" data-tab="alertas" role="tab" aria-selected="false" type="button">Alertas <span class="tab__badge" id="alertasBadge" hidden>0</span></button>
     </nav>
 
     <div class="progress" id="progress">
@@ -56,6 +57,11 @@
         <p class="error" id="errorMsg" hidden></p>
 
         <section class="result" id="result" hidden>
+          <div class="alerta-banner" id="alertaBanner" hidden>
+            <span class="alerta-banner__titulo">⚠ GUÍA CON ALERTA</span>
+            <span class="alerta-banner__motivo" id="alertaBannerMotivo">—</span>
+          </div>
+
           <div class="placard" id="placard">
             <span class="placard__label" id="placardLabel">UBICACIÓN</span>
             <span class="placard__value" id="placardValue">—</span>
@@ -132,6 +138,37 @@
           <div class="import-log" id="importLog"></div>
         </div>
       </section>
+
+      <!-- TAB: ALERTAS -->
+      <section class="tab-panel" id="tabAlertas" hidden>
+        <div class="import-panel">
+          <p class="import-instrucciones">
+            <strong>Guías con alerta:</strong> cuando alguien escanee una de estas guías sonará una
+            alarma y saldrá un aviso en rojo en el equipo que la escaneó. El escaneo se registra
+            igual que siempre.<br/>
+            Escribe una guía por línea (o separadas por comas). También puedes pegar dos columnas
+            desde Sheets: <em>AWB</em> y <em>motivo</em>.
+          </p>
+          <textarea id="alertasTextarea" class="import-textarea import-textarea--corto"
+            placeholder="Y45132&#10;Y45133"></textarea>
+          <div>
+            <label class="manual-entry__label" for="alertasMotivo">Motivo (opcional)</label>
+            <input type="text" id="alertasMotivo" class="manual-entry__input alertas-motivo"
+              placeholder="Ej.: Retener, reclamo del cliente" autocomplete="off" maxlength="120" />
+          </div>
+          <div class="import-actions">
+            <button class="btn btn--ghost" id="alertasProbarBtn" type="button">🔊 Probar alarma</button>
+            <button class="btn btn--alerta" id="alertasAgregarBtn" type="button">Agregar alertas</button>
+          </div>
+          <p class="alertas-msg" id="alertasMsg" hidden></p>
+        </div>
+
+        <div class="alertas-cabecera">
+          <span class="alertas-cabecera__titulo">Guías vigiladas</span>
+          <button type="button" class="alertas-quitar" id="alertasQuitarTodasBtn" hidden>Quitar todas</button>
+        </div>
+        <div class="cliente-resultados" id="alertasLista"></div>
+      </section>
     </main>
   </div>
 
@@ -139,6 +176,18 @@
   <div class="confirm-overlay" id="confirmOverlay" hidden aria-live="polite">
     <div class="confirm-overlay__card" id="confirmCard">
       <span class="confirm-overlay__value" id="confirmValue">—</span>
+    </div>
+  </div>
+
+  <!-- Alarma de guía con alerta: solo se cierra tocando ENTENDIDO -->
+  <div class="alarma-overlay" id="alarmaOverlay" hidden role="alertdialog" aria-labelledby="alarmaTitulo" aria-describedby="alarmaMotivo">
+    <div class="alarma-overlay__card">
+      <span class="alarma-overlay__icono" aria-hidden="true">⚠</span>
+      <span class="alarma-overlay__titulo" id="alarmaTitulo">GUÍA CON ALERTA</span>
+      <span class="alarma-overlay__awb" id="alarmaAwb">—</span>
+      <span class="alarma-overlay__motivo" id="alarmaMotivo">—</span>
+      <span class="alarma-overlay__detalle" id="alarmaDetalle"></span>
+      <button class="btn alarma-overlay__btn" id="alarmaOk" type="button">ENTENDIDO</button>
     </div>
   </div>
 
