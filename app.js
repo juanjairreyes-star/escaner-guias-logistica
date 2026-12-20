@@ -24,6 +24,7 @@ const ACCENTS = {
   'PALET 03': 'var(--loc-palet03)',
   'ESTANTE 04': 'var(--loc-estante04)',
   'PISO': 'var(--loc-piso)',
+  'GARAJE EVY': 'var(--loc-garaje)',
   'REVISAR PESO': 'var(--loc-revisar)',
   'YA_COMPLETA': 'var(--loc-revisar)',
   'MIXTA': 'var(--loc-estante04)'
@@ -133,6 +134,7 @@ const els = {
   placardValue: document.getElementById('placardValue'),
   cajaBadge: document.getElementById('cajaBadge'),
   dataAwb: document.getElementById('dataAwb'),
+  dataManifiesto: document.getElementById('dataManifiesto'),
   dataCliente: document.getElementById('dataCliente'),
   dataPeso: document.getElementById('dataPeso'),
   dataTipo: document.getElementById('dataTipo'),
@@ -421,6 +423,7 @@ function renderResultado(data) {
   }
 
   els.dataAwb.textContent = g.awb;
+  els.dataManifiesto.textContent = textoManifiesto(g.manifiesto);
   els.dataCliente.textContent = g.cliente || '—';
   els.dataPeso.textContent = (typeof g.pesoTotal === 'number' ? g.pesoTotal.toFixed(2) : g.pesoTotal) + ' kg';
   els.dataTipo.textContent = g.tipoCliente;
@@ -435,6 +438,16 @@ function renderResultado(data) {
     resumenLocal.totalCompletas = Math.min((resumenLocal.totalCompletas || 0) + 1, resumenLocal.totalGuias);
     pintarProgreso(resumenLocal);
   }
+}
+
+// Nombre del manifiesto + su fecha de recepción ("M045 · 18 dic").
+// La fecha sale del resumen que ya está en memoria, así que no cuesta
+// ninguna lectura adicional a Firestore.
+function textoManifiesto(manifiesto) {
+  if (!manifiesto) return '—';
+  const info = (resumenLocal.porManifiesto || {})[manifiesto] || {};
+  const dia = diaCorto(info.fecha);
+  return dia ? manifiesto + ' · ' + dia : manifiesto;
 }
 
 // Muestra dónde quedó cada caja. Cada fila es un botón: al tocarla se
