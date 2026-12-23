@@ -91,6 +91,11 @@ let alertasError = '';
 let escuchandoAlertas = false;
 let alarmaTimer = null;
 let alarmaFin = null;
+let fechasActuales = {};          // caja → { fecha, operador } de la guía en pantalla
+let buscandoFechas = false;
+let fechaEnGuiaPermitida = true;  // se apaga si las reglas de Firestore rechazan el campo nuevo
+let guiasDetalle = [];            // guías del manifiesto abierto en "Detalle"
+const cacheFechasHistorial = new Map();  // AWB → horas leídas del historial
 
 const MESES_ES = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
 
@@ -118,6 +123,118 @@ function diaCorto(fechaISO) {
   return parseInt(partes[2], 10) + " " + nombre.slice(0, 3);
 }
 
+// --- Fecha y hora de escaneo ---
+// Acepta un Timestamp de Firestore, un Date o {seconds}
+function aDate(ts) {
+  if (!ts) return null;
+  if (typeof ts.toDate === 'function') return ts.toDate();
+  if (ts instanceof Date) return ts;
+  if (typeof ts.seconds === 'number') return new Date(ts.seconds * 1000);
+  return null;
+}
+
+function msDe(ts) {
+  const d = aDate(ts);
+  return d ? d.getTime() : 0;
+}
+
+// "23 dic 2026, 09:40"
+function fechaHoraLarga(ts) {
+  const d = aDate(ts);
+  if (!d) return '';
+  const p = n => String(n).padStart(2, '0');
+  return d.getDate() + ' ' + MESES_ES[d.getMonth()].slice(0, 3) + ' ' + d.getFullYear() +
+    ', ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+// Horas guardadas en la propia guía (escaneos hechos desde esta versión).
+// Solo cuentan las cajas que siguen escaneadas: tras un "Reiniciar" las
+// horas viejas quedan fuera aunque sigan en el documento.
+function fechasGuardadas(g) {
+  const out = {};
+  const mapa = g.escaneosCajas || {};
+  const n = g.cajasEscaneadas || 0;
+  Object.keys(mapa).forEach(k => {
+    const caja = parseInt(k, 10);
+    if (caja >= 1 && caja <= n && mapa[k] && mapa[k].fecha) {
+      out[caja] = { fecha: mapa[k].fecha, operador: mapa[k].operador || '' };
+    }
+  });
+  return out;
+}
+
+function faltanFechas(g, fechas) {
+  const n = g.cajasEscaneadas || 0;
+  const f = fechas || fechasGuardadas(g);
+  for (let c = 1; c <= n; c++) if (!f[c]) return true;
+  return false;
+}
+
+// Para cada caja, el escaneo más reciente de una lista de eventos del historial
+function fechasDeEventos(eventos) {
+  const out = {};
+  eventos.forEach(e => {
+    if (e.tipoEvento !== 'ESCANEO' || !e.timestamp || !e.cajaActual) return;
+    const prev = out[e.cajaActual];
+    if (!prev || msDe(e.timestamp) > msDe(prev.fecha)) {
+      out[e.cajaActual] = { fecha: e.timestamp, operador: e.operador || '' };
+    }
+  });
+  return out;
+}
+
+// Guías escaneadas antes de esta versión: la hora sale del historial
+// (solo se LEE; no se modifica nada). Se guarda en memoria por sesión.
+async function fechasDesdeHistorial(awb) {
+  if (cacheFechasHistorial.has(awb)) return cacheFechasHistorial.get(awb);
+  const snap = await db.collection(COL_REGISTRO).where('awb', '==', awb).get();
+  const eventos = [];
+  snap.forEach(d => eventos.push(d.data()));
+  const out = fechasDeEventos(eventos);
+  cacheFechasHistorial.set(awb, out);
+  return out;
+}
+
+function combinarFechas(g, guardadas, historial) {
+  const out = Object.assign({}, guardadas);
+  const n = g.cajasEscaneadas || 0;
+  for (let c = 1; c <= n; c++) if (!out[c] && historial && historial[c]) out[c] = historial[c];
+  return out;
+}
+
+async function obtenerFechas(g) {
+  const guardadas = fechasGuardadas(g);
+  if (!faltanFechas(g, guardadas)) return guardadas;
+  try {
+    return combinarFechas(g, guardadas, await fechasDesdeHistorial(g.awb));
+  } catch (e) {
+    console.warn('No se pudo leer la hora desde el historial:', e);
+    return guardadas;
+  }
+}
+
+function ultimaFecha(fechas) {
+  let u = null;
+  Object.keys(fechas).forEach(k => {
+    const f = fechas[k];
+    if (!u || msDe(f.fecha) > msDe(u.fecha)) u = { caja: parseInt(k, 10), fecha: f.fecha, operador: f.operador };
+  });
+  return u;
+}
+
+// Texto para las listas ("Por cliente" y detalle del manifiesto)
+function textoFechaItem(g, fechas) {
+  const u = ultimaFecha(fechas);
+  if (!u) return '';
+  return (g.completa ? 'Escaneada: ' : 'Último escaneo: ') + fechaHoraLarga(u.fecha) +
+    (u.operador ? ' · ' + u.operador : '');
+}
+
+function pintarFechaEnLista(contenedor, g, fechas) {
+  const el = contenedor.querySelector('[data-fecha-awb="' + encodeURIComponent(g.awb) + '"]');
+  if (el) el.textContent = textoFechaItem(g, fechas);
+}
+
 function fechaValida(s) {
   if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(s)) return false;
   return !isNaN(new Date(s + "T00:00:00").getTime());
@@ -137,6 +254,14 @@ const els = {
   tabCliente: document.getElementById('tabCliente'),
   tabManifiestos: document.getElementById('tabManifiestos'),
   tabImportar: document.getElementById('tabImportar'),
+  tabConsultar: document.getElementById('tabConsultar'),
+  consultaForm: document.getElementById('consultaForm'),
+  consultaInput: document.getElementById('consultaInput'),
+  consultaCamaraBtn: document.getElementById('consultaCamaraBtn'),
+  readerConsulta: document.getElementById('readerConsulta'),
+  consultaCabecera: document.getElementById('consultaCabecera'),
+  consultaLimpiarBtn: document.getElementById('consultaLimpiarBtn'),
+  consultaResultados: document.getElementById('consultaResultados'),
   manualForm: document.getElementById('manualForm'),
   awbInput: document.getElementById('awbInput'),
   btnBuscar: document.getElementById('btnBuscar'),
@@ -150,6 +275,7 @@ const els = {
   cajaBadge: document.getElementById('cajaBadge'),
   dataAwb: document.getElementById('dataAwb'),
   dataManifiesto: document.getElementById('dataManifiesto'),
+  dataEscaneo: document.getElementById('dataEscaneo'),
   dataCliente: document.getElementById('dataCliente'),
   dataPeso: document.getElementById('dataPeso'),
   dataTipo: document.getElementById('dataTipo'),
@@ -253,6 +379,8 @@ function hideError() { els.errorMsg.hidden = true; }
 function hideResult() {
   els.result.hidden = true;
   els.alertaBanner.hidden = true;
+  fechasActuales = {};
+  buscandoFechas = false;
   currentAwb = null;
   currentCaja = null;
   currentGuia = null;
@@ -367,7 +495,23 @@ els.toggleCamaraBtn.addEventListener('click', toggleCamara);
 // no solo un contador — así dos cajas de la misma guía pueden estar
 // en palets distintos y el sistema lo refleja correctamente.
 // ============================================
+// Si las reglas de Firestore no aceptan el campo nuevo (escaneosCajas), se
+// repite el escaneo como antes: la transacción rechazada no escribió nada,
+// así que no hay doble conteo. La hora sigue quedando en el historial.
 async function escanearAwb(awbRaw, operador) {
+  try {
+    return await transaccionEscaneo(awbRaw, operador, fechaEnGuiaPermitida);
+  } catch (err) {
+    if (fechaEnGuiaPermitida && err && err.code === 'permission-denied') {
+      fechaEnGuiaPermitida = false;
+      console.warn('Las reglas no permiten guardar la hora en la guía; se usará el historial.');
+      return transaccionEscaneo(awbRaw, operador, false);
+    }
+    throw err;
+  }
+}
+
+async function transaccionEscaneo(awbRaw, operador, guardarFecha) {
   const awb = awbRaw.toString().trim().toUpperCase();
   const guiaRef = db.collection(COL_GUIAS).doc(awb);
   const resumenRef = db.doc(DOC_RESUMEN);
@@ -393,11 +537,19 @@ async function escanearAwb(awbRaw, operador) {
     const completa = cajaActual >= g.cajas;
     const nuevasUbicaciones = ubicaciones.concat([{ caja: cajaActual, ubicacion: g.ubicacionSugerida }]);
 
-    tx.update(guiaRef, {
+    const cambios = {
       cajasEscaneadas: cajaActual,
       completa: completa,
       ubicaciones: nuevasUbicaciones
-    });
+    };
+    // Hora (del servidor) y operador de esta caja, para mostrarlos sin leer el historial
+    if (guardarFecha) {
+      cambios['escaneosCajas.' + cajaActual] = {
+        fecha: firebase.firestore.FieldValue.serverTimestamp(),
+        operador: operador || 'SIN NOMBRE'
+      };
+    }
+    tx.update(guiaRef, cambios);
 
     const registroRef = db.collection(COL_REGISTRO).doc();
     tx.set(registroRef, {
@@ -415,8 +567,12 @@ async function escanearAwb(awbRaw, operador) {
       });
     }
 
+    // Para la pantalla: la hora de este equipo (la del servidor llega al releer)
+    const escaneosCajas = Object.assign({}, g.escaneosCajas || {});
+    escaneosCajas[cajaActual] = { fecha: new Date(), operador: operador || 'SIN NOMBRE' };
     const gActualizada = Object.assign({}, g, {
-      cajasEscaneadas: cajaActual, completa: completa, ubicaciones: nuevasUbicaciones
+      cajasEscaneadas: cajaActual, completa: completa, ubicaciones: nuevasUbicaciones,
+      escaneosCajas: escaneosCajas
     });
 
     return { ok: true, registrado: true, completa, guia: gActualizada, cajaActual, cajasTotal: g.cajas };
@@ -476,10 +632,25 @@ function renderResultado(data) {
   els.dataTipo.textContent = g.tipoCliente;
   els.dataCasillero.textContent = g.casillero || '—';
 
+  fechasActuales = fechasGuardadas(g);
+  buscandoFechas = faltanFechas(g, fechasActuales);
   renderUbicacionesCajas(g);
+  pintarFechaEscaneo();
   actualizarPanelCorreccion(g);
 
   els.result.hidden = false;
+
+  // Guía escaneada antes de esta versión: completa las horas desde el historial
+  if (buscandoFechas) {
+    const awbPedido = g.awb;
+    obtenerFechas(g).then(f => {
+      if (!currentGuia || currentGuia.awb !== awbPedido) return;
+      fechasActuales = f;
+      buscandoFechas = false;
+      renderUbicacionesCajas(currentGuia);
+      pintarFechaEscaneo();
+    });
+  }
 
   if (data.registrado === true && data.completa === true) {
     resumenLocal.totalCompletas = Math.min((resumenLocal.totalCompletas || 0) + 1, resumenLocal.totalGuias);
@@ -500,6 +671,23 @@ function textoManifiesto(manifiesto) {
 // Muestra dónde quedó cada caja. Cada fila es un botón: al tocarla se
 // selecciona esa caja y las pastillas de abajo corrigen SU ubicación.
 // Esto permite reubicar cajas de guías ya completas.
+// Fila "Fecha de escaneo": el escaneo más reciente de la guía
+function pintarFechaEscaneo() {
+  const u = ultimaFecha(fechasActuales);
+  if (!u) {
+    els.dataEscaneo.textContent = buscandoFechas ? 'Buscando en el historial…' : 'Sin hora registrada';
+    return;
+  }
+  const total = currentGuia ? currentGuia.cajas : 1;
+  els.dataEscaneo.textContent = fechaHoraLarga(u.fecha) + (total > 1 ? ' (caja ' + u.caja + ')' : '');
+}
+
+function textoFechaCaja(caja) {
+  const f = fechasActuales[caja];
+  if (f) return fechaHoraLarga(f.fecha) + (f.operador ? ' · ' + f.operador : '');
+  return buscandoFechas ? 'buscando hora…' : '';
+}
+
 function renderUbicacionesCajas(g) {
   const ubis = g.ubicaciones || [];
   if (!ubis.length) {
@@ -508,7 +696,10 @@ function renderUbicacionesCajas(g) {
   }
   const filas = ubis.map(u =>
     '<button type="button" class="ubicacion-caja" data-caja="' + u.caja + '" data-actual="' + (u.caja === currentCaja) + '">' +
-    '<span class="ubicacion-caja__num">Caja ' + u.caja + ' / ' + g.cajas + '</span>' +
+    '<span class="ubicacion-caja__info">' +
+      '<span class="ubicacion-caja__num">Caja ' + u.caja + ' / ' + g.cajas + '</span>' +
+      '<span class="ubicacion-caja__fecha">' + escapeHtml(textoFechaCaja(u.caja)) + '</span>' +
+    '</span>' +
     '<span class="ubicacion-caja__loc">' + escapeHtml(u.ubicacion) + '</span>' +
     '</button>'
   ).join('');
@@ -675,6 +866,7 @@ async function buscarCliente(nombre) {
     els.clienteResultados.innerHTML =
       '<p class="cliente-total">' + resultados.length + ' guía(s) encontradas</p>' +
       resultados.map(g => renderItemGuia(g, g.manifiesto)).join('');
+    completarFechasCliente(resultados);
   } catch (err) {
     els.clienteResultados.innerHTML = '<p class="error">No se pudo buscar. Revisa la conexión.</p>';
   }
@@ -698,7 +890,20 @@ function renderItemGuia(g, contexto) {
     '<span class="cliente-item__estado" data-estado="' + (completa ? 'completa' : 'pendiente') + '">' +
       estadoTexto + '</span>' +
     (alerta ? '<span class="cliente-item__alerta">⚠ Alerta: ' + escapeHtml(alerta.motivo || 'sin motivo') + '</span>' : '') +
+    (cajaActual > 0
+      ? '<div class="cliente-item__fecha" data-fecha-awb="' + encodeURIComponent(g.awb) + '">' +
+          escapeHtml(textoFechaItem(g, fechasGuardadas(g))) + '</div>'
+      : '') +
     '</div>';
+}
+
+async function completarFechasCliente(guias) {
+  const contenedor = els.clienteResultados;
+  const faltan = guias.filter(g => (g.cajasEscaneadas || 0) > 0 && faltanFechas(g)).slice(0, 40);
+  await Promise.all(faltan.map(async g => {
+    const f = await obtenerFechas(g);
+    pintarFechaEnLista(contenedor, g, f);
+  }));
 }
 
 els.clienteForm.addEventListener('submit', (e) => {
@@ -850,13 +1055,49 @@ async function verDetalleManifiesto(manifiesto) {
     snapshot.forEach(doc => guias.push(doc.data()));
     guias.sort((a, b) => (a.completa === b.completa) ? a.awb.localeCompare(b.awb) : (a.completa ? 1 : -1));
 
+    guiasDetalle = guias;
+    const sinHora = guias.filter(g => (g.cajasEscaneadas || 0) > 0 && faltanFechas(g)).length;
     const encabezado = '<button type="button" class="manifiesto-detalle__volver">← Volver</button>' +
-      '<p class="cliente-total">' + escapeHtml(manifiesto) + ' — ' + guias.length + ' guía(s)</p>';
+      '<p class="cliente-total">' + escapeHtml(manifiesto) + ' — ' + guias.length + ' guía(s)</p>' +
+      (sinHora
+        ? '<button type="button" class="manifiesto-detalle__horas" data-horas="' + encodeURIComponent(manifiesto) + '">' +
+            'Mostrar la hora de ' + sinHora + ' guía(s) escaneadas antes de esta versión</button>'
+        : '');
 
     els.manifiestosResultados.innerHTML = encabezado +
       (guias.length ? guias.map(g => renderItemGuia(g, g.cliente)).join('') : '<p class="cliente-empty">Sin guías.</p>');
   } catch (err) {
     els.manifiestosResultados.innerHTML = '<p class="error">No se pudo cargar el detalle.</p>';
+  }
+}
+
+// Lee el historial del manifiesto en UNA consulta y completa las horas que
+// faltan en la lista. No modifica ninguna guía ni el historial.
+async function cargarHorasManifiesto(manifiesto, boton) {
+  boton.disabled = true;
+  boton.textContent = 'Leyendo historial…';
+  try {
+    const snap = await db.collection(COL_REGISTRO).where('manifiesto', '==', manifiesto).get();
+    const porAwb = {};
+    snap.forEach(d => {
+      const e = d.data();
+      if (!e.awb) return;
+      (porAwb[e.awb] = porAwb[e.awb] || []).push(e);
+    });
+    let completadas = 0;
+    guiasDetalle.forEach(g => {
+      if (!((g.cajasEscaneadas || 0) > 0 && faltanFechas(g))) return;
+      const hist = fechasDeEventos(porAwb[g.awb] || []);
+      cacheFechasHistorial.set(g.awb, hist);
+      const f = combinarFechas(g, fechasGuardadas(g), hist);
+      if (ultimaFecha(f)) completadas++;
+      pintarFechaEnLista(els.manifiestosResultados, g, f);
+    });
+    boton.textContent = 'Horas cargadas (' + completadas + ')';
+  } catch (err) {
+    showError('No se pudo leer el historial: ' + err.message);
+    boton.disabled = false;
+    boton.textContent = 'Reintentar: mostrar horas';
   }
 }
 
@@ -1274,6 +1515,8 @@ els.manifiestosResultados.addEventListener('click', (e) => {
   if (btnBorrar) { cerrarMenus(); borrarManifiesto(btnBorrar.dataset.borrar, btnBorrar); return; }
   const btnConteo = e.target.closest('.manifiesto-item__conteo-btn');
   if (btnConteo) { verDetalleManifiesto(btnConteo.dataset.hoja); return; }
+  const btnHoras = e.target.closest('.manifiesto-detalle__horas');
+  if (btnHoras) { cargarHorasManifiesto(decodeURIComponent(btnHoras.dataset.horas), btnHoras); return; }
   const btnVolver = e.target.closest('.manifiesto-detalle__volver');
   if (btnVolver) buscarManifiestos();
 });
@@ -1518,7 +1761,7 @@ const MSG_PERMISO_ALERTAS = 'Firestore no dio permiso para usar meta/alertas. ' 
   'Revisa las reglas de seguridad: deben permitir leer y escribir en la colección meta.';
 
 function fechaHoraCorta(ts) {
-  const d = ts && ts.toDate ? ts.toDate() : null;
+  const d = aDate(ts);
   if (!d) return '';
   const p = n => String(n).padStart(2, '0');
   return d.getDate() + ' ' + MESES_ES[d.getMonth()].slice(0, 3) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
@@ -1857,6 +2100,202 @@ els.alertasLista.addEventListener('click', (e) => {
 });
 
 // ============================================
+// CONSULTAR GUÍA — solo lectura. Dice si una guía está escaneada
+// (completa, parcial o no) con la hora de cada caja, o si no está en
+// ninguna base. NO registra escaneos ni modifica nada.
+// Cuesta 1 lectura (más el historial si la guía es antigua o no existe).
+// ============================================
+let contadorConsultas = 0;
+let camConsulta = null;
+let camConsultaActiva = false;
+const MAX_CONSULTAS = 20;
+
+function horaActual() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function insertarConsulta(id, html) {
+  els.consultaResultados.insertAdjacentHTML('afterbegin', '<div data-consulta="' + id + '">' + html + '</div>');
+  const items = els.consultaResultados.querySelectorAll('[data-consulta]');
+  for (let i = MAX_CONSULTAS; i < items.length; i++) items[i].remove();
+  els.consultaCabecera.hidden = false;
+}
+
+function reemplazarConsulta(id, html) {
+  const el = els.consultaResultados.querySelector('[data-consulta="' + id + '"]');
+  if (el) el.innerHTML = html;
+}
+
+function cabeceraConsulta(awb, estado, textoEstado) {
+  return '<div class="consulta-card" data-estado="' + estado + '">' +
+    '<div class="consulta-card__top">' +
+      '<span class="consulta-card__awb">' + escapeHtml(awb) + '</span>' +
+      '<span class="consulta-card__hora">consultada ' + horaActual() + '</span>' +
+    '</div>' +
+    '<span class="consulta-card__estado">' + escapeHtml(textoEstado) + '</span>';
+}
+
+function filaDato(etiqueta, valor) {
+  return '<div class="datastrip__row"><dt>' + escapeHtml(etiqueta) + '</dt><dd>' + escapeHtml(valor) + '</dd></div>';
+}
+
+function tarjetaConsultaGuia(g, fechas) {
+  const total = g.cajas || 1;
+  const n = Math.min(g.cajasEscaneadas || 0, total);
+  let estado, texto;
+  if (g.completa || n >= total) {
+    estado = 'completa';
+    texto = '✔ ESCANEADA · COMPLETA (' + n + '/' + total + ')';
+  } else if (n > 0) {
+    const faltan = total - n;
+    estado = 'parcial';
+    texto = '◐ ESCANEADA PARCIAL (' + n + '/' + total + ') · ' +
+      (faltan === 1 ? 'falta 1 caja' : 'faltan ' + faltan + ' cajas');
+  } else {
+    estado = 'pendiente';
+    texto = '✖ NO ESCANEADA (0/' + total + ')';
+  }
+
+  const u = ultimaFecha(fechas);
+  let html = cabeceraConsulta(g.awb, estado, texto);
+
+  const alerta = alertas[normalizarAwb(g.awb)];
+  if (alerta) {
+    html += '<div class="alerta-banner"><span class="alerta-banner__titulo">⚠ GUÍA CON ALERTA</span>' +
+      '<span class="alerta-banner__motivo">' + escapeHtml(alerta.motivo || 'Sin motivo indicado') + '</span></div>';
+  }
+
+  html += '<dl class="datastrip">' +
+    filaDato('Manifiesto', textoManifiesto(g.manifiesto) + (g.archivado ? ' (archivado)' : '')) +
+    (n > 0 ? filaDato(g.completa ? 'Escaneada' : 'Último escaneo',
+      u ? fechaHoraLarga(u.fecha) + (total > 1 ? ' (caja ' + u.caja + ')' : '') : 'Sin hora registrada') : '') +
+    filaDato('Cliente', g.cliente || '—') +
+    filaDato('Peso Total', (typeof g.pesoTotal === 'number' ? g.pesoTotal.toFixed(2) : g.pesoTotal) + ' kg') +
+    filaDato('Casillero', g.casillero || '—') +
+    (n === 0 ? filaDato('Ubicación sugerida', g.ubicacionSugerida || '—') : '') +
+    '</dl>';
+
+  // Una fila por caja: dónde quedó y cuándo se escaneó; las que faltan, punteadas
+  if (n > 0 || total > 1) {
+    const ubis = {};
+    (g.ubicaciones || []).forEach(x => { ubis[x.caja] = x.ubicacion; });
+    let filas = '';
+    for (let c = 1; c <= total; c++) {
+      const escaneada = c <= n;
+      const f = fechas[c];
+      filas += '<div class="consulta-caja" data-falta="' + !escaneada + '">' +
+        '<span class="consulta-caja__info"><span>Caja ' + c + ' / ' + total + '</span>' +
+        '<span class="consulta-caja__fecha">' + escapeHtml(escaneada
+          ? (f ? fechaHoraLarga(f.fecha) + (f.operador ? ' · ' + f.operador : '') : 'sin hora registrada')
+          : 'sin escanear') + '</span></span>' +
+        '<span class="consulta-caja__loc">' + escapeHtml(escaneada ? (ubis[c] || g.ubicacionSugerida || '—') : '—') + '</span>' +
+      '</div>';
+    }
+    html += '<div class="consulta-cajas">' + filas + '</div>';
+  }
+  return html + '</div>';
+}
+
+function tarjetaConsultaNoEncontrada(awb, eventos) {
+  const escaneos = eventos.filter(e => e.tipoEvento === 'ESCANEO' && e.timestamp);
+  if (!eventos.length) {
+    return cabeceraConsulta(awb, 'noexiste', '✖ NO SE ENCUENTRA EN NINGUNA BASE') +
+      '<p class="consulta-card__texto">No está en ningún manifiesto importado ni en el historial de escaneos. ' +
+      'Revisa que el código esté bien escrito o importa el manifiesto que la trae.</p></div>';
+  }
+  let ult = null;
+  (escaneos.length ? escaneos : eventos).forEach(e => { if (!ult || msDe(e.timestamp) > msDe(ult.timestamp)) ult = e; });
+  const partes = [];
+  if (ult.manifiesto) partes.push('manifiesto ' + ult.manifiesto);
+  if (escaneos.length && ult.timestamp) {
+    partes.push('último escaneo el ' + fechaHoraLarga(ult.timestamp) + (ult.operador ? ' por ' + ult.operador : ''));
+  }
+  return cabeceraConsulta(awb, 'historial', 'NO ESTÁ EN LAS GUÍAS ACTUALES') +
+    '<p class="consulta-card__texto">Sí aparece en el historial' + (partes.length ? ' (' + escapeHtml(partes.join(', ')) + ')' : '') +
+    '. Lo más probable es que su manifiesto se haya borrado de la app.</p></div>';
+}
+
+async function consultarGuia(awbRaw) {
+  const awb = normalizarAwb(awbRaw);
+  if (!awb) return;
+  els.consultaInput.value = '';
+  const id = 'c' + (++contadorConsultas);
+  insertarConsulta(id, cabeceraConsulta(awb, 'buscando', 'Buscando…') + '</div>');
+
+  try {
+    const doc = await db.collection(COL_GUIAS).doc(awb).get();
+    if (doc.exists) {
+      const g = doc.data();
+      const fechas = await obtenerFechas(g);
+      reemplazarConsulta(id, tarjetaConsultaGuia(g, fechas));
+      beep(!!(g.completa || (g.cajasEscaneadas || 0) >= (g.cajas || 1)));
+    } else {
+      const snap = await db.collection(COL_REGISTRO).where('awb', '==', awb).get();
+      const eventos = [];
+      snap.forEach(d => eventos.push(d.data()));
+      reemplazarConsulta(id, tarjetaConsultaNoEncontrada(awb, eventos));
+      feedback(false);
+    }
+  } catch (err) {
+    console.error(err);
+    reemplazarConsulta(id, cabeceraConsulta(awb, 'error', 'No se pudo consultar') +
+      '<p class="consulta-card__texto">Revisa la conexión e intenta de nuevo.</p></div>');
+    feedback(false);
+  }
+}
+
+els.consultaForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!els.alarmaOverlay.hidden) return;
+  const awb = els.consultaInput.value.trim();
+  if (awb) consultarGuia(awb);
+  els.consultaInput.focus();
+});
+
+els.consultaLimpiarBtn.addEventListener('click', () => {
+  els.consultaResultados.innerHTML = '';
+  els.consultaCabecera.hidden = true;
+  els.consultaInput.focus();
+});
+
+// Cámara propia de esta pestaña (no comparte la de "Escanear")
+async function toggleCamaraConsulta() {
+  if (camConsultaActiva) { await detenerCamaraConsulta(); return; }
+  els.readerConsulta.hidden = false;
+  els.consultaCamaraBtn.textContent = '✕ Detener cámara';
+  els.consultaCamaraBtn.dataset.activa = 'true';
+  camConsultaActiva = true;
+  camConsulta = new Html5Qrcode('readerConsulta');
+  try {
+    await camConsulta.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 250, height: 150 } },
+      (texto) => { detenerCamaraConsulta(); consultarGuia(texto.trim()); },
+      () => { /* fotograma sin código legible */ }
+    );
+  } catch (err) {
+    insertarConsulta('cam' + (++contadorConsultas), cabeceraConsulta('Cámara', 'error', 'No se pudo activar la cámara') +
+      '<p class="consulta-card__texto">Revisa los permisos del navegador.</p></div>');
+    await detenerCamaraConsulta();
+  }
+}
+
+async function detenerCamaraConsulta() {
+  camConsultaActiva = false;
+  els.consultaCamaraBtn.textContent = '📷 Consultar con cámara';
+  els.consultaCamaraBtn.dataset.activa = 'false';
+  els.readerConsulta.hidden = true;
+  if (camConsulta) {
+    try { await camConsulta.stop(); camConsulta.clear(); } catch (e) { /* ya estaba detenida */ }
+    camConsulta = null;
+  }
+}
+
+els.consultaCamaraBtn.addEventListener('click', toggleCamaraConsulta);
+
+// ============================================
 // TABS
 // ============================================
 els.tabs.forEach(tab => {
@@ -1865,11 +2304,15 @@ els.tabs.forEach(tab => {
     tab.setAttribute('aria-selected', 'true');
     const activo = tab.dataset.tab;
     els.tabEscanear.hidden    = activo !== 'escanear';
+    els.tabConsultar.hidden   = activo !== 'consultar';
     els.tabCliente.hidden     = activo !== 'cliente';
     els.tabManifiestos.hidden = activo !== 'manifiestos';
     els.tabImportar.hidden    = activo !== 'importar';
     els.tabAlertas.hidden     = activo !== 'alertas';
     if (activo !== 'escanear' && camaraActiva) detenerCamara();
+    if (activo !== 'consultar' && camConsultaActiva) detenerCamaraConsulta();
+    if (activo === 'consultar') els.consultaInput.focus();
+    tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (activo === 'escanear') els.awbInput.focus();
     if (activo === 'manifiestos') buscarManifiestos();
     if (activo === 'alertas') renderAlertas();

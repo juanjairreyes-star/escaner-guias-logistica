@@ -4,8 +4,9 @@ Aplicación web para recibir guías en almacén: se escanea cada caja, la app in
 
 ## Funciones
 
-- **Escanear** (pistola, teclado o cámara): registra caja por caja y sugiere la ubicación (Palet 01, Palet 02, Palet 03, Estante 04, Piso o Garaje Evy). Se puede corregir la ubicación de cada caja. La ficha muestra el manifiesto y su fecha de recepción.
-- **Por cliente**: busca las guías de un cliente en los manifiestos activos.
+- **Escanear** (pistola, teclado o cámara): registra caja por caja y sugiere la ubicación (Palet 01, Palet 02, Palet 03, Estante 04, Piso o Garaje Evy). Se puede corregir la ubicación de cada caja. La ficha muestra el manifiesto, su fecha de recepción y la **fecha y hora de escaneo** de cada caja, con el operador que la escaneó.
+- **Consultar** (solo lectura): con un AWB dice si la guía está escaneada completa, parcial o no escaneada, con la hora de cada caja. También avisa si la guía no está en ninguna base, o si solo aparece en el historial porque su manifiesto se borró. Aquí no se registra nada.
+- **Por cliente**: busca las guías de un cliente en los manifiestos activos. Cada guía escaneada muestra su fecha y hora.
 - **Manifiestos**: avance por manifiesto, agrupado por mes. Permite exportar a CSV, editar la fecha, archivar, reiniciar y borrar.
 - **Importar**: carga un manifiesto pegado desde Google Sheets o restaura un respaldo `_guias.csv`.
 - **Alertas**: lista de guías vigiladas. Cuando se escanea una de ellas suena una alarma, vibra el equipo y sale un aviso rojo que solo se cierra tocando ENTENDIDO. El escaneo se registra normal. La lista se comparte en vivo entre todos los equipos, y cada alerta muestra cuántas veces se escaneó, cuándo y quién la escaneó.
@@ -14,12 +15,14 @@ Aplicación web para recibir guías en almacén: se escanea cada caja, la app in
 
 | Ruta | Qué guarda |
 |---|---|
-| `guias/{AWB}` | Cada guía: cliente, peso, cajas, manifiesto, cajas escaneadas y ubicación por caja |
+| `guias/{AWB}` | Cada guía: cliente, peso, cajas, manifiesto, cajas escaneadas y ubicación por caja. Desde el 23/12/2026, `escaneosCajas` guarda la hora y el operador de cada caja |
 | `registro/{id}` | Historial de escaneos, correcciones y reinicios (bitácora de auditoría) |
 | `meta/resumen` | Totales por manifiesto, fecha de recepción y estado de archivado |
 | `meta/alertas` | Guías vigiladas: motivo, quién la agregó y detecciones |
 
 Las alertas viven solo en `meta/alertas`: no modifican las guías ni el historial.
+
+Las guías escaneadas antes del 23/12/2026 no tienen `escaneosCajas`. Su hora se **lee** del historial (`registro`), sin modificarlas. En el detalle de un manifiesto antiguo, el botón "Mostrar la hora…" las carga con una sola consulta. Si las reglas de Firestore no aceptaran el campo nuevo, el escaneo funciona igual que antes y la hora se toma del historial.
 
 ## Archivos
 
@@ -30,7 +33,8 @@ Las alertas viven solo en `meta/alertas`: no modifican las guías ni el historia
 ## Publicar cambios en GitHub
 
 1. En el repositorio, entra a **Add file › Upload files**.
-2. Arrastra `index.html`, `style.css`, `app.js` y `README.md`. Reemplazan a los anteriores.
+2. Arrastra `index.html`, `style.css`, `app.js` y `README.md`, **siempre los cuatro juntos**. Reemplazan a los anteriores.
+   `index.html` pide `app.js` y `style.css` con un número de versión (`?v=...`). Al cambiar cualquiera de los dos, se sube ese número para que los navegadores no mezclen el archivo nuevo con uno viejo guardado en caché.
 3. Pulsa **Commit changes**.
 4. Si el sitio se publica con GitHub Pages, se actualiza en 1 o 2 minutos. En el celular, recarga la página. Si sigue igual, cierra la pestaña y ábrela de nuevo.
 
