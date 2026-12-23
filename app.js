@@ -254,6 +254,10 @@ const els = {
   tabCliente: document.getElementById('tabCliente'),
   tabManifiestos: document.getElementById('tabManifiestos'),
   tabImportar: document.getElementById('tabImportar'),
+  tabExportar: document.getElementById('tabExportar'),
+  exportFecha: document.getElementById('exportFecha'),
+  exportVerBtn: document.getElementById('exportVerBtn'),
+  exportResumen: document.getElementById('exportResumen'),
   tabConsultar: document.getElementById('tabConsultar'),
   consultaForm: document.getElementById('consultaForm'),
   consultaInput: document.getElementById('consultaInput'),
@@ -1306,7 +1310,8 @@ function descargarCSV(nombreArchivo, contenido) {
 
 function formatearFecha(ts) {
   if (!ts) return '';
-  const d = ts.toDate ? ts.toDate() : new Date(ts);
+  const d = aDate(ts) || new Date(ts);
+  if (isNaN(d.getTime())) return '';
   const p = n => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
     ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
@@ -2296,6 +2301,263 @@ async function detenerCamaraConsulta() {
 els.consultaCamaraBtn.addEventListener('click', toggleCamaraConsulta);
 
 // ============================================
+// EXPORTAR POR FECHA — solo lectura.
+// "Guías recepcionadas" un día = guías con al menos una caja escaneada ese
+// día (hora de Lima, la del equipo). Se calcula con el historial
+// (`registro`), que tiene la hora de cada escaneo desde el inicio, así que
+// sirve también para los días anteriores a esta versión.
+// Cuesta 1 lectura por evento del día; exportar las guías, 1 por guía.
+// ============================================
+const DIAS_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+let exportDia = null;   // { fecha, eventos, porAwb, porManifiesto, infoManifiestos }
+
+function tituloDia(fechaISO) {
+  const [y, m, d] = fechaISO.split('-').map(Number);
+  const f = new Date(y, m - 1, d);
+  return DIAS_ES[f.getDay()] + ' ' + d + ' ' + MESES_ES[m - 1].slice(0, 3) + ' ' + y;
+}
+
+function horaDe(ts) {
+  const d = aDate(ts);
+  if (!d) return '';
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function horaSegDe(ts) {
+  const d = aDate(ts);
+  if (!d) return '';
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+function aTimestamp(d) {
+  const TS = firebase.firestore.Timestamp;
+  return TS && TS.fromDate ? TS.fromDate(d) : d;
+}
+
+async function cargarDiaExportar() {
+  const fecha = els.exportFecha.value;
+  if (!fechaValida(fecha)) {
+    els.exportResumen.innerHTML = '<p class="error">Elige una fecha válida.</p>';
+    return;
+  }
+  const [y, m, d] = fecha.split('-').map(Number);
+  const inicio = new Date(y, m - 1, d);       // 00:00 hora local
+  const fin = new Date(y, m - 1, d + 1);      // 00:00 del día siguiente
+
+  els.exportVerBtn.disabled = true;
+  els.exportResumen.innerHTML = '<p class="cliente-loading">Leyendo el historial del ' + escapeHtml(tituloDia(fecha)) + '…</p>';
+
+  try {
+    const [snap, docRes] = await Promise.all([
+      db.collection(COL_REGISTRO)
+        .where('timestamp', '>=', aTimestamp(inicio))
+        .where('timestamp', '<', aTimestamp(fin))
+        .get(),
+      db.doc(DOC_RESUMEN).get()
+    ]);
+    if (els.exportFecha.value !== fecha) return;   // cambiaron la fecha mientras cargaba
+
+    const eventos = [];
+    snap.forEach(doc => eventos.push(doc.data()));
+    eventos.sort((a, b) => msDe(a.timestamp) - msDe(b.timestamp));
+
+    const porAwb = {};          // AWB → escaneos del día (en orden)
+    const porManifiesto = {};   // manifiesto → Set de AWB escaneados ese día
+    eventos.forEach(e => {
+      if (e.tipoEvento !== 'ESCANEO' || !e.awb) return;
+      (porAwb[e.awb] = porAwb[e.awb] || []).push(e);
+      const man = e.manifiesto || 'SIN MANIFIESTO';
+      (porManifiesto[man] = porManifiesto[man] || new Set()).add(e.awb);
+    });
+
+    const infoManifiestos = (docRes.exists && docRes.data().porManifiesto) || {};
+    exportDia = { fecha, eventos, porAwb, porManifiesto, infoManifiestos };
+    renderDiaExportar();
+  } catch (err) {
+    console.error(err);
+    els.exportResumen.innerHTML = '<p class="error">No se pudo leer el historial: ' + escapeHtml(err.message || String(err)) + '</p>';
+  } finally {
+    els.exportVerBtn.disabled = false;
+  }
+}
+
+function renderDiaExportar() {
+  const x = exportDia;
+  const awbs = Object.keys(x.porAwb);
+  const escaneos = x.eventos.filter(e => e.tipoEvento === 'ESCANEO' && e.awb);
+  const completadas = new Set(escaneos.filter(e => e.cajasTotal && e.cajaActual >= e.cajasTotal).map(e => e.awb)).size;
+
+  // Manifiestos del día: con guías escaneadas ese día y/o con esa fecha de recepción
+  const nombres = new Set(Object.keys(x.porManifiesto));
+  Object.keys(x.infoManifiestos).forEach(mn => { if (x.infoManifiestos[mn].fecha === x.fecha) nombres.add(mn); });
+  const lista = [...nombres].sort((a, b) => {
+    const da = x.porManifiesto[a] ? x.porManifiesto[a].size : 0;
+    const dbb = x.porManifiesto[b] ? x.porManifiesto[b].size : 0;
+    return (dbb - da) || a.localeCompare(b);
+  });
+  const conFechaHoy = lista.filter(mn => x.infoManifiestos[mn] && x.infoManifiestos[mn].fecha === x.fecha).length;
+
+  let html = '<p class="exportar-titulo">' + escapeHtml(tituloDia(x.fecha)) + '</p>';
+
+  html += '<div class="kpis">' +
+    '<div class="kpi kpi--principal"><span class="kpi__valor">' + awbs.length + '</span>' +
+      '<span class="kpi__label">guías recepcionadas (escaneadas)</span></div>' +
+    '<div class="kpi"><span class="kpi__valor">' + escaneos.length + '</span><span class="kpi__label">cajas escaneadas</span></div>' +
+    '<div class="kpi"><span class="kpi__valor">' + completadas + '</span><span class="kpi__label">guías completadas</span></div>' +
+    '<div class="kpi"><span class="kpi__valor">' + Object.keys(x.porManifiesto).length + '</span><span class="kpi__label">manifiestos escaneados</span></div>' +
+    '<div class="kpi"><span class="kpi__valor">' + conFechaHoy + '</span><span class="kpi__label">con fecha de recepción este día</span></div>' +
+  '</div>';
+
+  if (escaneos.length) {
+    const ops = {};
+    escaneos.forEach(e => { const o = e.operador || 'SIN NOMBRE'; (ops[o] = ops[o] || new Set()).add(e.awb); });
+    const textoOps = Object.keys(ops).sort((a, b) => ops[b].size - ops[a].size)
+      .map(o => o + ' ' + ops[o].size).join(' · ');
+    html += '<p class="exportar-meta">Primer escaneo ' + horaDe(escaneos[0].timestamp) +
+      ' · último ' + horaDe(escaneos[escaneos.length - 1].timestamp) +
+      '<br/>Guías por operador: ' + escapeHtml(textoOps) + '</p>';
+  } else {
+    html += '<p class="cliente-empty">No hubo escaneos este día.</p>';
+  }
+
+  html += '<div class="exportar-acciones">' +
+    '<button type="button" class="btn btn--confirm" id="exportGuiasBtn"' + (awbs.length ? '' : ' disabled') + '>' +
+      '⬇ Exportar ' + awbs.length + ' guía(s) recepcionadas (CSV)</button>' +
+    '<button type="button" class="btn btn--ghost" id="exportHistBtn"' + (x.eventos.length ? '' : ' disabled') + '>' +
+      '⬇ Exportar historial del día (' + x.eventos.length + ' eventos)</button>' +
+  '</div>';
+
+  html += '<p class="exportar-subtitulo">Manifiestos de este día (' + lista.length + ')</p>';
+  if (!lista.length) {
+    html += '<p class="cliente-empty">Ningún manifiesto tuvo escaneos ni fecha de recepción este día.</p>';
+  }
+  html += lista.map(mn => {
+    const info = x.infoManifiestos[mn];
+    const hoyEsc = x.porManifiesto[mn] ? x.porManifiesto[mn].size : 0;
+    const badges = [];
+    if (info && info.fecha === x.fecha) badges.push('<span class="export-badge export-badge--recepcion">📥 Fecha de recepción: este día</span>');
+    else if (info && info.fecha) badges.push('<span class="export-badge">Fecha de recepción: ' + escapeHtml(diaCorto(info.fecha)) + '</span>');
+    if (hoyEsc) badges.push('<span class="export-badge export-badge--escaneo">' + hoyEsc + ' guía(s) escaneadas este día</span>');
+    else badges.push('<span class="export-badge">Sin escaneos este día</span>');
+    if (!info) badges.push('<span class="export-badge export-badge--borrado">Ya no está en la app</span>');
+    const avance = info ? '<span class="export-man__dato">Avance total: <strong>' + (info.completas || 0) + ' / ' + (info.total || 0) +
+      '</strong> guías completas' + (info.archivado ? ' · archivado' : '') + '</span>' : '';
+    return '<div class="export-man">' +
+      '<div class="export-man__fila">' +
+        '<span class="export-man__nombre">' + escapeHtml(mn) + '</span>' +
+        (info ? '<button type="button" class="manifiesto-item__exportar" data-export-man="' + encodeURIComponent(mn) + '">Exportar manifiesto</button>' : '') +
+      '</div>' +
+      '<div class="export-man__badges">' + badges.join('') + '</div>' +
+      avance +
+    '</div>';
+  }).join('');
+
+  els.exportResumen.innerHTML = html;
+}
+
+// Lee las guías por su AWB en lotes de 10 (1 lectura por guía encontrada)
+async function leerGuiasPorAwb(awbs, alAvanzar) {
+  const out = {};
+  const lotes = [];
+  for (let i = 0; i < awbs.length; i += 10) lotes.push(awbs.slice(i, i + 10));
+  let hechos = 0;
+  for (let i = 0; i < lotes.length; i += 5) {
+    await Promise.all(lotes.slice(i, i + 5).map(async lote => {
+      const snap = await db.collection(COL_GUIAS)
+        .where(firebase.firestore.FieldPath.documentId(), 'in', lote).get();
+      snap.forEach(doc => { out[doc.id] = doc.data(); });
+      hechos += lote.length;
+      if (alAvanzar) alAvanzar(Math.min(hechos, awbs.length), awbs.length);
+    }));
+  }
+  return out;
+}
+
+async function exportarGuiasDia(boton) {
+  const x = exportDia;
+  if (!x) return;
+  const textoOriginal = boton.textContent;
+  boton.disabled = true;
+
+  try {
+    // En orden de llegada: la primera caja escaneada del día manda
+    const awbs = Object.keys(x.porAwb).sort((a, b) => msDe(x.porAwb[a][0].timestamp) - msDe(x.porAwb[b][0].timestamp));
+    const guias = await leerGuiasPorAwb(awbs, (h, t) => { boton.textContent = 'Leyendo guías… ' + h + ' / ' + t; });
+
+    const filas = [csvLinea([
+      'Fecha de recepcion (escaneo)', 'AWB', 'Consignatario', 'Cliente', 'Tipo de cliente', 'Peso Total (kg)',
+      'Cajas', 'Cajas escaneadas este dia', 'Hora de escaneo por caja', 'Primer escaneo del dia', 'Ultimo escaneo del dia',
+      'Operador', 'Ubicacion real por caja', 'Estado actual', 'Cajas escaneadas (total)', 'Manifiesto',
+      'Fecha de recepcion del manifiesto', 'Casillero'
+    ])];
+
+    awbs.forEach(awb => {
+      const evs = x.porAwb[awb];
+      const e0 = evs[0];
+      const g = guias[awb];
+      const horas = evs.map(e => 'Caja ' + e.cajaActual + ': ' + horaSegDe(e.timestamp)).join(' | ');
+      const operadores = [...new Set(evs.map(e => e.operador || 'SIN NOMBRE'))].join(', ');
+      const man = g ? g.manifiesto : e0.manifiesto;
+      const infoMan = x.infoManifiestos[man] || {};
+      const ubic = g
+        ? (g.ubicaciones || []).map(u => 'Caja ' + u.caja + ': ' + u.ubicacion).join(' | ')
+        : evs.map(e => 'Caja ' + e.cajaActual + ': ' + (e.ubicacionFinal || '')).join(' | ');
+      const estado = !g ? 'NO ESTA EN LA APP (manifiesto borrado)'
+        : (g.completa ? 'COMPLETA' : ((g.cajasEscaneadas || 0) > 0 ? 'PARCIAL' : 'PENDIENTE'));
+      filas.push(csvLinea([
+        x.fecha, awb,
+        g ? g.consignatario : '',
+        g ? g.cliente : e0.cliente,
+        g ? g.tipoCliente : e0.tipoCliente,
+        g ? g.pesoTotal : e0.pesoTotal,
+        g ? g.cajas : e0.cajasTotal,
+        evs.length, horas,
+        horaSegDe(e0.timestamp), horaSegDe(evs[evs.length - 1].timestamp),
+        operadores, ubic, estado,
+        g ? (g.cajasEscaneadas || 0) : '',
+        man, infoMan.fecha || '',
+        g ? g.casillero : ''
+      ]));
+    });
+
+    descargarCSV('recepcion_' + x.fecha + '_guias.csv', filas.join('\n'));
+  } catch (err) {
+    console.error(err);
+    showError('No se pudo exportar: ' + (err.message || err));
+  } finally {
+    boton.disabled = false;
+    boton.textContent = textoOriginal;
+  }
+}
+
+function exportarHistorialDia() {
+  const x = exportDia;
+  if (!x) return;
+  const filas = [csvLinea([
+    'Fecha y hora', 'AWB', 'Cliente', 'Operador', 'Tipo de evento',
+    'Caja', 'Cajas totales', 'Ubicacion asignada', 'Manifiesto'
+  ])];
+  x.eventos.forEach(e => {
+    filas.push(csvLinea([
+      formatearFecha(e.timestamp), e.awb, e.cliente, e.operador, e.tipoEvento,
+      e.cajaActual, e.cajasTotal, e.ubicacionFinal, e.manifiesto
+    ]));
+  });
+  descargarCSV('recepcion_' + x.fecha + '_historial.csv', filas.join('\n'));
+}
+
+els.exportVerBtn.addEventListener('click', cargarDiaExportar);
+els.exportFecha.addEventListener('change', cargarDiaExportar);
+els.exportResumen.addEventListener('click', (e) => {
+  if (e.target.closest('#exportGuiasBtn')) { exportarGuiasDia(e.target.closest('#exportGuiasBtn')); return; }
+  if (e.target.closest('#exportHistBtn')) { exportarHistorialDia(); return; }
+  const btnMan = e.target.closest('[data-export-man]');
+  if (btnMan) exportarManifiesto(decodeURIComponent(btnMan.dataset.exportMan), btnMan);
+});
+
+// ============================================
 // TABS
 // ============================================
 els.tabs.forEach(tab => {
@@ -2308,6 +2570,7 @@ els.tabs.forEach(tab => {
     els.tabCliente.hidden     = activo !== 'cliente';
     els.tabManifiestos.hidden = activo !== 'manifiestos';
     els.tabImportar.hidden    = activo !== 'importar';
+    els.tabExportar.hidden    = activo !== 'exportar';
     els.tabAlertas.hidden     = activo !== 'alertas';
     if (activo !== 'escanear' && camaraActiva) detenerCamara();
     if (activo !== 'consultar' && camConsultaActiva) detenerCamaraConsulta();
@@ -2315,6 +2578,7 @@ els.tabs.forEach(tab => {
     tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (activo === 'escanear') els.awbInput.focus();
     if (activo === 'manifiestos') buscarManifiestos();
+    if (activo === 'exportar' && !exportDia) cargarDiaExportar();
     if (activo === 'alertas') renderAlertas();
   });
 });
@@ -2339,5 +2603,6 @@ auth.signInAnonymously().catch(err => {
 cargarOperador();
 cargarAlertasCache();
 if (els.importFecha) els.importFecha.value = hoyISO();
+if (els.exportFecha) els.exportFecha.value = hoyISO();
 els.awbInput.focus();
 setInterval(actualizarProgreso, 30000);

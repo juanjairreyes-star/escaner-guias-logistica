@@ -319,3 +319,30 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); f
 .consulta-caja__fecha { font-size: 11px; color: var(--text-muted); font-family: var(--font-body); }
 .consulta-caja__loc { font-weight: 500; text-align: right; }
 .consulta-caja[data-falta="true"] { background: transparent; border: 1px dashed var(--border); color: var(--text-muted); }
+
+/* --- Exportar por fecha --- */
+.exportar-fila { display: flex; align-items: flex-end; gap: 8px; }
+.exportar-fila__fecha { flex: 1; }
+.exportar-resumen { display: flex; flex-direction: column; gap: 12px; }
+.exportar-titulo { font-family: var(--font-display); font-weight: 700; font-size: 18px; margin: 4px 0 0; }
+.exportar-titulo::first-letter { text-transform: uppercase; }
+.kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.kpi__valor { font-family: var(--font-display); font-weight: 700; font-size: 28px; line-height: 1.1; }
+.kpi__label { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi--principal { grid-column: 1 / -1; border-left: 5px solid var(--loc-palet01); }
+.kpi--principal .kpi__valor { font-size: 40px; color: var(--loc-palet01); }
+.exportar-meta { font-size: 12px; line-height: 1.6; color: var(--text-muted); margin: 0; }
+.exportar-acciones { display: flex; flex-direction: column; gap: 8px; }
+.exportar-acciones .btn:disabled { opacity: 0.6; cursor: wait; }
+.exportar-subtitulo { font-family: var(--font-display); font-weight: 700; font-size: 15px; margin: 6px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
+.export-man { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.export-man__fila { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.export-man__nombre { font-family: var(--font-display); font-weight: 700; font-size: 16px; }
+.export-man__dato { font-size: 12px; color: var(--text-muted); }
+.export-man__dato strong { color: var(--text); font-weight: 600; }
+.export-man__badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.export-badge { font-family: var(--font-mono); font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: var(--surface-raised); color: var(--text-muted); }
+.export-badge--recepcion { color: var(--loc-estante04); background: rgba(79,195,217,0.12); }
+.export-badge--escaneo { color: var(--loc-palet01); background: rgba(63,190,122,0.12); }
+.export-badge--borrado { color: var(--loc-piso); background: rgba(229,85,92,0.12); }

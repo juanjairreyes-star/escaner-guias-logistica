@@ -8,6 +8,7 @@ Aplicación web para recibir guías en almacén: se escanea cada caja, la app in
 - **Consultar** (solo lectura): con un AWB dice si la guía está escaneada completa, parcial o no escaneada, con la hora de cada caja. También avisa si la guía no está en ninguna base, o si solo aparece en el historial porque su manifiesto se borró. Aquí no se registra nada.
 - **Por cliente**: busca las guías de un cliente en los manifiestos activos. Cada guía escaneada muestra su fecha y hora.
 - **Manifiestos**: avance por manifiesto, agrupado por mes. Permite exportar a CSV, editar la fecha, archivar, reiniciar y borrar.
+- **Exportar** (solo lectura): eliges un día y muestra cuántas guías se recepcionaron (se escanearon), cuántas cajas, cuántas se completaron, las guías por operador y los manifiestos del día, marcando los que tienen esa fecha de recepción. Exporta a CSV las guías recepcionadas ese día (con la hora de cada caja, el operador y la ubicación) y el historial del día. Cada manifiesto se puede exportar completo.
 - **Importar**: carga un manifiesto pegado desde Google Sheets o restaura un respaldo `_guias.csv`.
 - **Alertas**: lista de guías vigiladas. Cuando se escanea una de ellas suena una alarma, vibra el equipo y sale un aviso rojo que solo se cierra tocando ENTENDIDO. El escaneo se registra normal. La lista se comparte en vivo entre todos los equipos, y cada alerta muestra cuántas veces se escaneó, cuándo y quién la escaneó.
 

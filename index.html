@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="style.css?v=2026-12-23-1" />
+<link rel="stylesheet" href="style.css?v=2026-12-23-2" />
 </head>
 <body>
   <div class="app">
@@ -29,6 +29,7 @@
       <button class="tab" data-tab="consultar" role="tab" aria-selected="false" type="button">Consultar</button>
       <button class="tab" data-tab="cliente" role="tab" aria-selected="false" type="button">Por cliente</button>
       <button class="tab" data-tab="manifiestos" role="tab" aria-selected="false" type="button">Manifiestos</button>
+      <button class="tab" data-tab="exportar" role="tab" aria-selected="false" type="button">Exportar</button>
       <button class="tab" data-tab="importar" role="tab" aria-selected="false" type="button">Importar</button>
       <button class="tab" data-tab="alertas" role="tab" aria-selected="false" type="button">Alertas <span class="tab__badge" id="alertasBadge" hidden>0</span></button>
     </nav>
@@ -140,6 +141,24 @@
         <div class="manifiestos-resultados" id="manifiestosResultados"></div>
       </section>
 
+      <!-- TAB: EXPORTAR (solo lectura) -->
+      <section class="tab-panel" id="tabExportar" hidden>
+        <div class="import-panel">
+          <p class="import-instrucciones">
+            Elige un día para ver <strong>cuántas guías se recepcionaron</strong> (se escanearon) y de qué
+            manifiestos, y exportar sus datos a CSV (se abre en Excel). Aquí no se modifica nada.
+          </p>
+          <div class="exportar-fila">
+            <div class="import-fecha exportar-fila__fecha">
+              <label class="manual-entry__label" for="exportFecha">Fecha</label>
+              <input type="date" id="exportFecha" class="import-fecha__input" />
+            </div>
+            <button class="btn btn--primary" id="exportVerBtn" type="button">Ver día</button>
+          </div>
+        </div>
+        <div class="exportar-resumen" id="exportResumen"></div>
+      </section>
+
       <!-- TAB: IMPORTAR -->
       <section class="tab-panel" id="tabImportar" hidden>
         <div class="import-panel">
@@ -222,6 +241,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <!-- Al cambiar app.js o style.css, sube este número para que los navegadores no usen la versión vieja -->
-  <script src="app.js?v=2026-12-23-1"></script>
+  <script src="app.js?v=2026-12-23-2"></script>
 </body>
 </html>
