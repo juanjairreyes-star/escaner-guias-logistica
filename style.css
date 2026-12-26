@@ -24,7 +24,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--font-body); min-height: 100vh; }
 
-.app { max-width: 480px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; }
+.app { max-width: 1280px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; }
 
 /* --- Topbar --- */
 .topbar { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px; border-bottom: 1px solid var(--border); }
@@ -403,4 +403,66 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); f
 .garaje-seccion__desc { margin: 0; font-size: 12px; color: var(--text-muted); }
 .garaje-acciones { display: flex; flex-direction: column; gap: 8px; }
 .garaje-acciones .btn:disabled { opacity: 0.6; cursor: wait; }
+
+/* ============================================================
+   PANTALLAS GRANDES: la app se adapta al ancho del dispositivo.
+   En el celular todo queda en una columna, como antes.
+   ============================================================ */
+.result__cols, .result__col, .garaje-col, .alertas-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.garaje-col { gap: 16px; }
+.alertas-col { gap: 8px; }
+
+/* Barra de pestañas: se desvanece en el borde cuando hay más pestañas para mover */
+.tabs[data-der="true"] { -webkit-mask-image: linear-gradient(to right, #000 88%, transparent); mask-image: linear-gradient(to right, #000 88%, transparent); }
+.tabs[data-izq="true"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 12%); mask-image: linear-gradient(to right, transparent, #000 12%); }
+.tabs[data-izq="true"][data-der="true"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent); mask-image: linear-gradient(to right, transparent, #000 12%, #000 88%, transparent); }
+
+@media (min-width: 720px) {
+  .topbar, .operator-bar, .progress { padding-left: 28px; padding-right: 28px; }
+  .main { padding: 24px 28px; }
+  .topbar__title { font-size: 20px; }
+  .tab { font-size: 13px; padding: 13px 14px; }
+
+  /* Listas de tarjetas en varias columnas */
+  .cliente-resultados, .consulta-resultados, .mes-lista, .archivados-lista,
+  .manifiestos-resultados, .exportar-resumen {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; align-items: start;
+  }
+  .cliente-resultados > :not(.cliente-item):not(.alerta-item),
+  .manifiestos-resultados > :not(.cliente-item),
+  .exportar-resumen > :not(.export-man) { grid-column: 1 / -1; }
+  .exportar-resumen { gap: 12px; }
+
+  /* Indicadores en una sola fila */
+  .kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .kpi--principal { grid-column: auto; }
+  .kpi--principal .kpi__valor { font-size: 34px; }
+
+  .reader { max-width: 520px; }
+  .exportar-acciones .btn, .garaje-acciones .btn { max-width: 480px; }
+  .exportar-fila { max-width: 520px; }
+  .override__pills { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+@media (min-width: 1000px) {
+  /* Escanear: ficha a la izquierda, cajas y corrección a la derecha */
+  .result__cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+  .override__pills { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+  /* Garaje: escaneo y ficha a la izquierda, contadores y últimos escaneos a la derecha */
+  #garajeVistaEscaneo:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+  #garajeResumen { display: flex; flex-direction: column; gap: 16px; }
+  #garajeResumen .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #garajeResumen .kpi--principal { grid-column: 1 / -1; }
+  #garajeVistaCruce:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; align-items: start; }
+  #garajeVistaCruce > :not(.garaje-seccion) { grid-column: 1 / -1; }
+  #garajeVistaCruce > .manifiesto-detalle__volver { justify-self: start; }
+
+  /* Alertas: formulario a la izquierda, lista a la derecha */
+  #tabAlertas:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 28px; align-items: start; }
+  #tabAlertas .alertas-cabecera { border-top: none; padding-top: 0; margin-top: 0; }
+
+  /* Consultar e Importar: formularios a un ancho cómodo */
+  #tabImportar .import-panel { max-width: 900px; }
+}
 

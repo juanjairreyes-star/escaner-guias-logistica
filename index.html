@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="style.css?v=2026-12-26-2" />
+<link rel="stylesheet" href="style.css?v=2026-12-26-3" />
 </head>
 <body>
   <div class="app">
@@ -65,6 +65,8 @@
             <span class="alerta-banner__motivo" id="alertaBannerMotivo">—</span>
           </div>
 
+          <div class="result__cols">
+          <div class="result__col">
           <div class="placard" id="placard">
             <span class="placard__label" id="placardLabel">UBICACIÓN</span>
             <span class="placard__value" id="placardValue">—</span>
@@ -81,7 +83,9 @@
             <div class="datastrip__row"><dt>Tipo Cliente</dt><dd id="dataTipo">—</dd></div>
             <div class="datastrip__row"><dt>Casillero</dt><dd id="dataCasillero">—</dd></div>
           </dl>
+          </div>
 
+          <div class="result__col">
           <div class="ubicaciones-cajas" id="ubicacionesCajas" hidden></div>
 
           <div class="override">
@@ -97,6 +101,8 @@
           </div>
 
           <button class="btn btn--confirm" id="nextBtn" type="button">Registrar otra guía</button>
+          </div>
+          </div>
         </section>
       </section>
 
@@ -164,6 +170,7 @@
       <!-- TAB: RECEPCIÓN GARAJE — KEVIN (garaje de Evy) -->
       <section class="tab-panel" id="tabGaraje" hidden>
         <div class="garaje-vista" id="garajeVistaEscaneo">
+          <div class="garaje-col">
           <div>
             <h2 class="garaje-titulo">Recepción garaje — Kevin</h2>
             <p class="garaje-sub">Escanea aquí cada caja que llega al garaje. No modifica los registros del almacén.</p>
@@ -197,6 +204,7 @@
 
           <p class="error" id="garajeError" hidden></p>
           <div id="garajeFicha" hidden></div>
+          </div>
           <div class="garaje-resumen" id="garajeResumen"></div>
         </div>
 
@@ -252,11 +260,13 @@
           <p class="alertas-msg" id="alertasMsg" hidden></p>
         </div>
 
+        <div class="alertas-col">
         <div class="alertas-cabecera">
           <span class="alertas-cabecera__titulo">Guías vigiladas</span>
           <button type="button" class="alertas-quitar" id="alertasQuitarTodasBtn" hidden>Quitar todas</button>
         </div>
         <div class="cliente-resultados" id="alertasLista"></div>
+        </div>
       </section>
     </main>
   </div>
@@ -285,6 +295,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <!-- Al cambiar app.js o style.css, sube este número para que los navegadores no usen la versión vieja -->
-  <script src="app.js?v=2026-12-26-2"></script>
+  <script src="app.js?v=2026-12-26-3"></script>
 </body>
 </html>

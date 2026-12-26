@@ -13,6 +13,10 @@ Aplicación web para recibir guías en almacén: se escanea cada caja, la app in
 - **Importar**: carga un manifiesto pegado desde Google Sheets o restaura un respaldo. Para restaurar, se copia la hoja *Guías* del Excel de un manifiesto, con su encabezado, o se pega un `_guias.csv` antiguo.
 - **Alertas**: lista de guías vigiladas. Cuando se escanea una de ellas suena una alarma, vibra el equipo y sale un aviso rojo que solo se cierra tocando ENTENDIDO. El escaneo se registra normal. La lista se comparte en vivo entre todos los equipos, y cada alerta muestra cuántas veces se escaneó, cuándo y quién la escaneó.
 
+## Pantalla
+
+La app se adapta al dispositivo. En el celular va en una columna. En la PC usa el ancho de la pantalla (hasta 1280 px), con las listas en varias columnas y, en Escanear, Garaje y Alertas, el contenido en dos columnas. Si las pestañas no entran, la barra se mueve con el dedo o, en la PC, con la rueda del mouse con el cursor encima.
+
 ## Datos en Firestore
 
 | Ruta | Qué guarda |

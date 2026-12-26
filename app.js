@@ -3775,6 +3775,36 @@ els.tabs.forEach(tab => {
 });
 
 // ============================================
+// BARRA DE PESTAÑAS — con el cursor encima, la rueda del mouse la mueve
+// de izquierda a derecha (solo cuando no entran todas las pestañas).
+// ============================================
+const barraTabs = document.querySelector('.tabs');
+
+function actualizarBordesTabs() {
+  if (!barraTabs) return;
+  const max = barraTabs.scrollWidth - barraTabs.clientWidth;
+  barraTabs.dataset.izq = barraTabs.scrollLeft > 2 ? 'true' : 'false';
+  barraTabs.dataset.der = barraTabs.scrollLeft < max - 2 ? 'true' : 'false';
+}
+
+if (barraTabs) {
+  barraTabs.addEventListener('wheel', (e) => {
+    const max = barraTabs.scrollWidth - barraTabs.clientWidth;
+    if (max <= 0) return;                       // entran todas: la página baja normal
+    let delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    if (e.deltaMode === 1) delta *= 40;          // rueda que mide en líneas
+    else if (e.deltaMode === 2) delta *= barraTabs.clientWidth;
+    if (!delta) return;
+    const antes = barraTabs.scrollLeft;
+    barraTabs.scrollLeft = Math.max(0, Math.min(max, antes + delta));
+    if (barraTabs.scrollLeft !== antes) e.preventDefault();   // en el extremo, deja bajar la página
+  }, { passive: false });
+  barraTabs.addEventListener('scroll', actualizarBordesTabs, { passive: true });
+  window.addEventListener('resize', actualizarBordesTabs);
+  actualizarBordesTabs();
+}
+
+// ============================================
 // ARRANQUE
 // ============================================
 auth.onAuthStateChanged(user => {
