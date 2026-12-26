@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="style.css?v=2026-12-23-2" />
+<link rel="stylesheet" href="style.css?v=2026-12-26-1" />
 </head>
 <body>
   <div class="app">
@@ -146,7 +146,7 @@
         <div class="import-panel">
           <p class="import-instrucciones">
             Elige un día para ver <strong>cuántas guías se recepcionaron</strong> (se escanearon) y de qué
-            manifiestos, y exportar sus datos a CSV (se abre en Excel). Aquí no se modifica nada.
+            manifiestos, y exportar sus datos a Excel. Aquí no se modifica nada.
           </p>
           <div class="exportar-fila">
             <div class="import-fecha exportar-fila__fecha">
@@ -156,6 +156,7 @@
             <button class="btn btn--primary" id="exportVerBtn" type="button">Ver día</button>
           </div>
         </div>
+        <p class="alertas-msg" id="exportMsg" hidden></p>
         <div class="exportar-resumen" id="exportResumen"></div>
       </section>
 
@@ -165,9 +166,9 @@
           <p class="import-instrucciones">
             <strong>Manifiesto nuevo:</strong> copia las filas de tu hoja Mxxx en Google Sheets
             (sin encabezado, columnas A hasta Q).<br/>
-            <strong>Restaurar un respaldo:</strong> pega el contenido de un archivo
-            <em>_guias.csv</em> exportado antes, <u>incluyendo la fila de encabezado</u>.
-            Se recuperan las ubicaciones por caja.
+            <strong>Restaurar un respaldo:</strong> abre el Excel de un manifiesto exportado, ve a la hoja
+            <em>Guías</em>, selecciona todo (Ctrl+A), copia y pega aquí, <u>incluyendo la fila de encabezado</u>.
+            También sirve un <em>_guias.csv</em> antiguo. Se recuperan las ubicaciones por caja.
           </p>
           <div class="import-fecha">
             <label class="manual-entry__label" for="importFecha">Fecha de recepción</label>
@@ -241,6 +242,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <!-- Al cambiar app.js o style.css, sube este número para que los navegadores no usen la versión vieja -->
-  <script src="app.js?v=2026-12-23-2"></script>
+  <script src="app.js?v=2026-12-26-1"></script>
 </body>
 </html>

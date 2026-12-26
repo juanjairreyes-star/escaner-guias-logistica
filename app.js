@@ -258,6 +258,7 @@ const els = {
   exportFecha: document.getElementById('exportFecha'),
   exportVerBtn: document.getElementById('exportVerBtn'),
   exportResumen: document.getElementById('exportResumen'),
+  exportMsg: document.getElementById('exportMsg'),
   tabConsultar: document.getElementById('tabConsultar'),
   consultaForm: document.getElementById('consultaForm'),
   consultaInput: document.getElementById('consultaInput'),
@@ -1317,7 +1318,8 @@ function formatearFecha(ts) {
     ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 }
 
-async function exportarManifiesto(manifiesto, boton) {
+// Formato CSV anterior: se usa solo si no se puede cargar el generador de Excel
+async function exportarManifiestoCSV(manifiesto, boton) {
   const textoOriginal = boton.textContent;
   boton.disabled = true;
   boton.textContent = 'Generando…';
@@ -2337,6 +2339,7 @@ function aTimestamp(d) {
 }
 
 async function cargarDiaExportar() {
+  mensajeExportar('');
   const fecha = els.exportFecha.value;
   if (!fechaValida(fecha)) {
     els.exportResumen.innerHTML = '<p class="error">Elige una fecha válida.</p>';
@@ -2423,10 +2426,8 @@ function renderDiaExportar() {
   }
 
   html += '<div class="exportar-acciones">' +
-    '<button type="button" class="btn btn--confirm" id="exportGuiasBtn"' + (awbs.length ? '' : ' disabled') + '>' +
-      '⬇ Exportar ' + awbs.length + ' guía(s) recepcionadas (CSV)</button>' +
-    '<button type="button" class="btn btn--ghost" id="exportHistBtn"' + (x.eventos.length ? '' : ' disabled') + '>' +
-      '⬇ Exportar historial del día (' + x.eventos.length + ' eventos)</button>' +
+    '<button type="button" class="btn btn--confirm" id="exportExcelBtn"' + (x.eventos.length ? '' : ' disabled') + '>' +
+      '⬇ Exportar a Excel (' + awbs.length + ' guías · ' + x.eventos.length + ' eventos)</button>' +
   '</div>';
 
   html += '<p class="exportar-subtitulo">Manifiestos de este día (' + lista.length + ')</p>';
@@ -2551,11 +2552,443 @@ function exportarHistorialDia() {
 els.exportVerBtn.addEventListener('click', cargarDiaExportar);
 els.exportFecha.addEventListener('change', cargarDiaExportar);
 els.exportResumen.addEventListener('click', (e) => {
-  if (e.target.closest('#exportGuiasBtn')) { exportarGuiasDia(e.target.closest('#exportGuiasBtn')); return; }
-  if (e.target.closest('#exportHistBtn')) { exportarHistorialDia(); return; }
+  const btnExcel = e.target.closest('#exportExcelBtn');
+  if (btnExcel) { exportarExcelDia(btnExcel); return; }
   const btnMan = e.target.closest('[data-export-man]');
   if (btnMan) exportarManifiesto(decodeURIComponent(btnMan.dataset.exportMan), btnMan);
 });
+
+// ============================================
+// EXCEL (.xlsx) — exportaciones con hojas ordenadas.
+// Usa ExcelJS, que se descarga solo al exportar (no hace más lenta la app).
+// El hash "integrity" hace que el navegador rechace un archivo alterado.
+// Si no se puede cargar (sin internet, bloqueado), se exporta en CSV.
+// ============================================
+const EXCELJS_URL = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+const EXCELJS_SRI = 'sha384-Pqp51FUN2/qzfxZxBCtF0stpc9ONI6MYZpVqmo8m20SoaQCzf+arZvACkLkirlPz';
+const XL_CABECERA = 'FF263238';
+const XL_CEBRA = 'FFF5F7FA';
+const XL_BORDE = { style: 'thin', color: { argb: 'FFD0D5DD' } };
+const XL_BORDES = { top: XL_BORDE, left: XL_BORDE, bottom: XL_BORDE, right: XL_BORDE };
+const XL_ESTADOS = {
+  'COMPLETA': ['FFD9F2E3', 'FF1E7B45'],
+  'PARCIAL': ['FFFFF1D6', 'FF8A5A00'],
+  'PENDIENTE': ['FFFDE2E1', 'FFA1262B'],
+  'NO ESTA EN LA APP': ['FFE5E7EB', 'FF4B5563']
+};
+const FMT_FECHA_HORA = 'dd/mm/yyyy hh:mm';
+const FMT_FECHA = 'dd/mm/yyyy';
+let cargaExcel = null;
+
+function cargarExcelJS() {
+  if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
+  if (cargaExcel) return cargaExcel;
+  cargaExcel = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    const limite = setTimeout(() => { cargaExcel = null; reject(new Error('Tiempo agotado al cargar Excel')); }, 25000);
+    s.src = EXCELJS_URL;
+    s.integrity = EXCELJS_SRI;
+    s.crossOrigin = 'anonymous';
+    s.onload = () => {
+      clearTimeout(limite);
+      if (window.ExcelJS) resolve(window.ExcelJS);
+      else { cargaExcel = null; reject(new Error('ExcelJS no disponible')); }
+    };
+    s.onerror = () => { clearTimeout(limite); cargaExcel = null; s.remove(); reject(new Error('No se pudo descargar el generador de Excel')); };
+    document.head.appendChild(s);
+  });
+  return cargaExcel;
+}
+
+function mensajeExportar(texto, tipo) {
+  if (!els.exportMsg) return;
+  els.exportMsg.textContent = texto || '';
+  els.exportMsg.dataset.tipo = tipo || 'ok';
+  els.exportMsg.hidden = !texto;
+}
+
+// ExcelJS guarda las fechas en UTC: se corrige para que Excel muestre la hora de Lima
+function xlFechaHora(ts) {
+  const d = aDate(ts);
+  return d ? new Date(d.getTime() - d.getTimezoneOffset() * 60000) : null;
+}
+
+function xlDia(iso) {
+  if (!iso || !fechaValida(iso)) return iso || null;
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
+
+// "18/12/2026 10:15" (texto, para listas dentro de una celda)
+function fechaHoraTexto(ts) {
+  const d = aDate(ts);
+  if (!d) return '';
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function nuevoLibro(ExcelJS) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'CRS · Gestor de guías';
+  wb.created = new Date();
+  return wb;
+}
+
+// Escribe una tabla con encabezado oscuro, bordes y filas en cebra.
+// columnas: [{ t: título, w: ancho, fmt: formato numérico, wrap: bool, centro: bool }]
+function xlTabla(ws, filaInicio, columnas, filas, altoCabecera) {
+  const cab = ws.getRow(filaInicio);
+  columnas.forEach((c, i) => {
+    const cell = cab.getCell(i + 1);
+    cell.value = c.t;
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL_CABECERA } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = XL_BORDES;
+  });
+  cab.height = altoCabecera || 32;
+  filas.forEach((valores, k) => {
+    const row = ws.getRow(filaInicio + 1 + k);
+    valores.forEach((v, i) => {
+      const c = columnas[i] || {};
+      const cell = row.getCell(i + 1);
+      cell.value = (v === undefined || v === '') ? null : v;
+      if (c.fmt) cell.numFmt = c.fmt;
+      cell.border = XL_BORDES;
+      const al = { vertical: 'top' };
+      if (c.wrap) al.wrapText = true;
+      if (c.centro) al.horizontal = 'center';
+      cell.alignment = al;
+      if (k % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL_CEBRA } };
+    });
+  });
+  return filaInicio + filas.length;
+}
+
+function xlColorearEstados(ws, columna, desde, hasta) {
+  for (let r = desde; r <= hasta; r++) {
+    const cell = ws.getRow(r).getCell(columna);
+    const clave = Object.keys(XL_ESTADOS).find(k => String(cell.value || '').startsWith(k));
+    if (!clave) continue;
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: XL_ESTADOS[clave][0] } };
+    cell.font = { bold: true, color: { argb: XL_ESTADOS[clave][1] } };
+  }
+}
+
+// Hoja con una sola tabla: encabezado fijo, filtros y lista para imprimir horizontal
+function xlHojaTabla(wb, nombre, columnas, filas, colEstado) {
+  const ws = wb.addWorksheet(nombre, { views: [{ state: 'frozen', ySplit: 1 }] });
+  ws.columns = columnas.map(c => ({ width: c.w || 14 }));
+  xlTabla(ws, 1, columnas, filas, 48);
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columnas.length } };
+  ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  if (colEstado) xlColorearEstados(ws, colEstado, 2, filas.length + 1);
+  return ws;
+}
+
+function xlTitulo(ws, fila, texto, sub) {
+  const c = ws.getRow(fila).getCell(1);
+  c.value = texto;
+  c.font = { bold: true, size: 15 };
+  if (sub) {
+    const s = ws.getRow(fila + 1).getCell(1);
+    s.value = sub;
+    s.font = { italic: true, color: { argb: 'FF6B7280' } };
+  }
+}
+
+function xlSubtitulo(ws, fila, texto) {
+  const c = ws.getRow(fila).getCell(1);
+  c.value = texto;
+  c.font = { bold: true, size: 12 };
+}
+
+function textoExportado() {
+  const op = els.operadorInput.value.trim();
+  return 'Exportado el ' + fechaHoraTexto(new Date()) + (op ? ' por ' + op : '') + ' · CRS Gestor de guías';
+}
+
+async function descargarExcel(wb, nombreArchivo) {
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nombreArchivo;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+// --- Excel del día (pestaña Exportar) ---
+async function exportarExcelDia(boton) {
+  const x = exportDia;
+  if (!x) return;
+  const original = boton.textContent;
+  boton.disabled = true;
+  boton.textContent = 'Preparando Excel…';
+  mensajeExportar('');
+
+  let ExcelJS = null;
+  try { ExcelJS = await cargarExcelJS(); } catch (e) { console.warn(e); }
+  if (!ExcelJS) {
+    boton.disabled = false;
+    boton.textContent = original;
+    mensajeExportar('No se pudo cargar el generador de Excel (revisa la conexión). Se descargó en formato CSV.', 'error');
+    if (Object.keys(x.porAwb).length) await exportarGuiasDia(boton);
+    exportarHistorialDia();
+    return;
+  }
+
+  try {
+    const escaneos = x.eventos.filter(e => e.tipoEvento === 'ESCANEO' && e.awb);
+    const awbs = Object.keys(x.porAwb).sort((a, b) => msDe(x.porAwb[a][0].timestamp) - msDe(x.porAwb[b][0].timestamp));
+    const guias = await leerGuiasPorAwb(awbs, (h, t) => { boton.textContent = 'Leyendo guías… ' + h + ' / ' + t; });
+    boton.textContent = 'Armando Excel…';
+
+    const wb = nuevoLibro(ExcelJS);
+
+    // Hoja 1: Resumen
+    const completadas = new Set(escaneos.filter(e => e.cajasTotal && e.cajaActual >= e.cajasTotal).map(e => e.awb)).size;
+    const nombres = new Set(Object.keys(x.porManifiesto));
+    Object.keys(x.infoManifiestos).forEach(mn => { if (x.infoManifiestos[mn].fecha === x.fecha) nombres.add(mn); });
+    const listaMan = [...nombres].sort((a, b) => {
+      const da = x.porManifiesto[a] ? x.porManifiesto[a].size : 0;
+      const dbb = x.porManifiesto[b] ? x.porManifiesto[b].size : 0;
+      return (dbb - da) || a.localeCompare(b);
+    });
+    const conFechaHoy = listaMan.filter(mn => x.infoManifiestos[mn] && x.infoManifiestos[mn].fecha === x.fecha).length;
+
+    const ws = wb.addWorksheet('Resumen');
+    ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+    ws.columns = [{ width: 46 }, { width: 20 }, { width: 22 }, { width: 22 }, { width: 16 }, { width: 12 }, { width: 30 }];
+    const titulo = tituloDia(x.fecha);
+    xlTitulo(ws, 1, 'Recepción de guías — ' + titulo.charAt(0).toUpperCase() + titulo.slice(1), textoExportado());
+
+    let fila = xlTabla(ws, 4, [{ t: 'Indicador' }, { t: 'Valor', centro: true }], [
+      ['Guías recepcionadas (escaneadas)', awbs.length],
+      ['Cajas escaneadas', escaneos.length],
+      ['Guías completadas', completadas],
+      ['Manifiestos escaneados', Object.keys(x.porManifiesto).length],
+      ['Manifiestos con fecha de recepción este día', conFechaHoy],
+      ['Primer escaneo', escaneos.length ? horaDe(escaneos[0].timestamp) : '—'],
+      ['Último escaneo', escaneos.length ? horaDe(escaneos[escaneos.length - 1].timestamp) : '—']
+    ]);
+    ws.getRow(5).getCell(2).font = { bold: true, size: 13, color: { argb: 'FF1E7B45' } };
+
+    const ops = {};
+    escaneos.forEach(e => {
+      const o = e.operador || 'SIN NOMBRE';
+      ops[o] = ops[o] || { guias: new Set(), cajas: 0 };
+      ops[o].guias.add(e.awb);
+      ops[o].cajas++;
+    });
+    fila += 2;
+    xlSubtitulo(ws, fila, 'Guías por operador');
+    fila = xlTabla(ws, fila + 1, [{ t: 'Operador' }, { t: 'Guías', centro: true }, { t: 'Cajas', centro: true }],
+      Object.keys(ops).sort((a, b) => ops[b].guias.size - ops[a].guias.size)
+        .map(o => [o, ops[o].guias.size, ops[o].cajas]));
+
+    fila += 2;
+    xlSubtitulo(ws, fila, 'Manifiestos de este día');
+    xlTabla(ws, fila + 1, [
+      { t: 'Manifiesto' }, { t: 'Fecha de recepción', fmt: FMT_FECHA, centro: true },
+      { t: 'Guías escaneadas este día', centro: true }, { t: 'Guías completas (total)', centro: true },
+      { t: 'Total de guías', centro: true }, { t: 'Avance', fmt: '0%', centro: true }, { t: 'Observación', wrap: true }
+    ], listaMan.map(mn => {
+      const info = x.infoManifiestos[mn];
+      const obs = [];
+      if (info && info.fecha === x.fecha) obs.push('Fecha de recepción: este día');
+      if (!info) obs.push('Ya no está en la app');
+      if (info && info.archivado) obs.push('Archivado');
+      return [
+        mn, info ? xlDia(info.fecha) : null,
+        x.porManifiesto[mn] ? x.porManifiesto[mn].size : 0,
+        info ? (info.completas || 0) : null, info ? (info.total || 0) : null,
+        info && info.total ? (info.completas || 0) / info.total : null,
+        obs.join(' · ')
+      ];
+    }));
+
+    // Hoja 2: Guías recepcionadas (una fila por guía, en orden de llegada)
+    xlHojaTabla(wb, 'Guías recepcionadas', [
+      { t: 'N°', w: 6, centro: true }, { t: 'AWB', w: 14 }, { t: 'Manifiesto', w: 12 },
+      { t: 'Fecha de recepción del manifiesto', w: 15, fmt: FMT_FECHA, centro: true },
+      { t: 'Cliente', w: 30, wrap: true }, { t: 'Consignatario', w: 26, wrap: true }, { t: 'Casillero', w: 11 },
+      { t: 'Tipo de cliente', w: 15 }, { t: 'Peso (kg)', w: 10, fmt: '0.00' }, { t: 'Cajas', w: 8, centro: true },
+      { t: 'Cajas escaneadas este día', w: 12, centro: true },
+      { t: 'Primer escaneo', w: 17, fmt: FMT_FECHA_HORA }, { t: 'Último escaneo', w: 17, fmt: FMT_FECHA_HORA },
+      { t: 'Operador', w: 16 }, { t: 'Ubicación por caja', w: 34, wrap: true }, { t: 'Estado actual', w: 21, centro: true },
+      { t: 'Cajas escaneadas (total)', w: 12, centro: true }
+    ], awbs.map((awb, i) => {
+      const evs = x.porAwb[awb];
+      const e0 = evs[0];
+      const g = guias[awb];
+      const man = g ? g.manifiesto : e0.manifiesto;
+      const infoMan = x.infoManifiestos[man] || {};
+      const peso = parseFloat(g ? g.pesoTotal : e0.pesoTotal);
+      return [
+        i + 1, awb, man, xlDia(infoMan.fecha),
+        g ? g.cliente : e0.cliente, g ? g.consignatario : '', g ? g.casillero : '',
+        g ? g.tipoCliente : e0.tipoCliente, isNaN(peso) ? null : peso,
+        g ? g.cajas : e0.cajasTotal, evs.length,
+        xlFechaHora(e0.timestamp), xlFechaHora(evs[evs.length - 1].timestamp),
+        [...new Set(evs.map(e => e.operador || 'SIN NOMBRE'))].join(', '),
+        g ? (g.ubicaciones || []).map(u => 'Caja ' + u.caja + ': ' + u.ubicacion).join('\n')
+          : evs.map(e => 'Caja ' + e.cajaActual + ': ' + (e.ubicacionFinal || '')).join('\n'),
+        !g ? 'NO ESTA EN LA APP' : (g.completa ? 'COMPLETA' : ((g.cajasEscaneadas || 0) > 0 ? 'PARCIAL' : 'PENDIENTE')),
+        g ? (g.cajasEscaneadas || 0) : null
+      ];
+    }), 16);
+
+    // Hoja 3: Detalle por caja (cada escaneo del día)
+    xlHojaTabla(wb, 'Detalle por caja', [
+      { t: 'Fecha y hora', w: 17, fmt: FMT_FECHA_HORA }, { t: 'AWB', w: 14 }, { t: 'Caja', w: 7, centro: true },
+      { t: 'Cajas totales', w: 9, centro: true }, { t: 'Ubicación al escanear', w: 16 },
+      { t: 'Ubicación actual', w: 16 }, { t: 'Operador', w: 16 }, { t: 'Manifiesto', w: 12 }, { t: 'Cliente', w: 30, wrap: true }
+    ], escaneos.map(e => {
+      const g = guias[e.awb];
+      const actual = g ? ((g.ubicaciones || []).find(u => u.caja === e.cajaActual) || {}).ubicacion : null;
+      return [
+        xlFechaHora(e.timestamp), e.awb, e.cajaActual, e.cajasTotal, e.ubicacionFinal,
+        actual || (g ? '—' : 'Ya no está en la app'), e.operador, e.manifiesto, e.cliente
+      ];
+    }));
+
+    // Hoja 4: Historial del día (todos los eventos)
+    xlHojaTabla(wb, 'Historial', [
+      { t: 'Fecha y hora', w: 17, fmt: FMT_FECHA_HORA }, { t: 'Tipo de evento', w: 22 }, { t: 'AWB', w: 14 },
+      { t: 'Caja', w: 7, centro: true }, { t: 'Cajas totales', w: 9, centro: true }, { t: 'Ubicación', w: 16 },
+      { t: 'Operador', w: 16 }, { t: 'Manifiesto', w: 12 }, { t: 'Cliente', w: 30, wrap: true }
+    ], x.eventos.map(e => [
+      xlFechaHora(e.timestamp), e.tipoEvento, e.awb, e.cajaActual, e.cajasTotal,
+      e.ubicacionFinal, e.operador, e.manifiesto, e.cliente
+    ]));
+
+    await descargarExcel(wb, 'recepcion_' + x.fecha + '.xlsx');
+    mensajeExportar('✅ Excel descargado: recepcion_' + x.fecha + '.xlsx', 'ok');
+  } catch (err) {
+    console.error(err);
+    mensajeExportar('No se pudo exportar: ' + (err.message || err), 'error');
+  } finally {
+    boton.disabled = false;
+    boton.textContent = original;
+  }
+}
+
+// --- Excel de un manifiesto (pestaña Manifiestos y lista del día) ---
+// La hoja "Guías" conserva las 13 primeras columnas del CSV de antes, en el
+// mismo orden y con los mismos títulos: así sirve para "Restaurar un respaldo"
+// copiando la hoja y pegándola en Importar.
+async function exportarManifiestoExcel(manifiesto, ExcelJS) {
+  const [snapGuias, snapReg, docResumen] = await Promise.all([
+    db.collection(COL_GUIAS).where('manifiesto', '==', manifiesto).get(),
+    db.collection(COL_REGISTRO).where('manifiesto', '==', manifiesto).get(),
+    db.doc(DOC_RESUMEN).get()
+  ]);
+  const info = (docResumen.exists && docResumen.data().porManifiesto && docResumen.data().porManifiesto[manifiesto]) || {};
+  const guias = [];
+  snapGuias.forEach(d => guias.push(d.data()));
+  guias.sort((a, b) => String(a.awb).localeCompare(String(b.awb)));
+  const eventos = [];
+  snapReg.forEach(d => eventos.push(d.data()));
+  eventos.sort((a, b) => msDe(a.timestamp) - msDe(b.timestamp));
+  const evPorAwb = {};
+  eventos.forEach(e => { if (e.awb) (evPorAwb[e.awb] = evPorAwb[e.awb] || []).push(e); });
+
+  const estadoDe = g => g.completa ? 'COMPLETA' : ((g.cajasEscaneadas || 0) > 0 ? 'PARCIAL' : 'PENDIENTE');
+  const total = guias.length;
+  const completas = guias.filter(g => g.completa).length;
+  const parciales = guias.filter(g => !g.completa && (g.cajasEscaneadas || 0) > 0).length;
+  const cajasTot = guias.reduce((s, g) => s + (g.cajas || 0), 0);
+  const cajasEsc = guias.reduce((s, g) => s + Math.min(g.cajasEscaneadas || 0, g.cajas || 0), 0);
+  const porUbic = {};
+  guias.forEach(g => (g.ubicaciones || []).forEach(u => { porUbic[u.ubicacion] = (porUbic[u.ubicacion] || 0) + 1; }));
+
+  const wb = nuevoLibro(ExcelJS);
+
+  // Hoja 1: Resumen
+  const ws = wb.addWorksheet('Resumen');
+  ws.pageSetup = { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  ws.columns = [{ width: 34 }, { width: 18 }];
+  xlTitulo(ws, 1, 'Manifiesto ' + manifiesto, textoExportado());
+  let fila = xlTabla(ws, 4, [{ t: 'Dato' }, { t: 'Valor', centro: true }], [
+    ['Fecha de recepción', xlDia(info.fecha)],
+    ['Total de guías', total],
+    ['Guías completas', completas],
+    ['Guías parciales', parciales],
+    ['Guías pendientes', total - completas - parciales],
+    ['Avance (guías completas)', total ? completas / total : 0],
+    ['Cajas totales', cajasTot],
+    ['Cajas escaneadas', cajasEsc],
+    ['Estado del manifiesto', info.archivado ? 'Archivado' : 'Activo']
+  ]);
+  ws.getRow(5).getCell(2).numFmt = FMT_FECHA;
+  ws.getRow(10).getCell(2).numFmt = '0%';
+  fila += 2;
+  xlSubtitulo(ws, fila, 'Cajas escaneadas por ubicación');
+  xlTabla(ws, fila + 1, [{ t: 'Ubicación' }, { t: 'Cajas', centro: true }],
+    Object.keys(porUbic).sort((a, b) => porUbic[b] - porUbic[a]).map(u => [u, porUbic[u]]));
+
+  // Hoja 2: Guías
+  xlHojaTabla(wb, 'Guías', [
+    { t: 'AWB', w: 14 }, { t: 'Consignatario', w: 26, wrap: true }, { t: 'Cliente', w: 30, wrap: true },
+    { t: 'Tipo de cliente', w: 15 }, { t: 'Peso Total (kg)', w: 10, fmt: '0.00' }, { t: 'Cajas', w: 8, centro: true },
+    { t: 'Casillero', w: 11 }, { t: 'Manifiesto', w: 12 }, { t: 'Cajas escaneadas', w: 11, centro: true },
+    { t: 'Estado', w: 14, centro: true }, { t: 'Ubicacion sugerida', w: 15 },
+    { t: 'Ubicacion real por caja', w: 34 }, { t: 'Fecha de recepcion', w: 13, centro: true },
+    { t: 'Fecha y hora de escaneo por caja', w: 44, wrap: true }, { t: 'Último escaneo', w: 17, fmt: FMT_FECHA_HORA }
+  ], guias.map(g => {
+    const fechas = combinarFechas(g, fechasGuardadas(g), fechasDeEventos(evPorAwb[g.awb] || []));
+    const u = ultimaFecha(fechas);
+    const peso = parseFloat(g.pesoTotal);
+    return [
+      g.awb, g.consignatario, g.cliente, g.tipoCliente, isNaN(peso) ? null : peso, g.cajas, g.casillero,
+      g.manifiesto, g.cajasEscaneadas || 0, estadoDe(g), g.ubicacionSugerida,
+      (g.ubicaciones || []).map(x => 'Caja ' + x.caja + ': ' + x.ubicacion).join(' | '),
+      info.fecha || '',   // texto AAAA-MM-DD: lo necesita la restauración
+      Object.keys(fechas).map(Number).sort((a, b) => a - b)
+        .map(c => 'Caja ' + c + ': ' + fechaHoraTexto(fechas[c].fecha) + (fechas[c].operador ? ' (' + fechas[c].operador + ')' : ''))
+        .join(' | '),   // sin saltos de línea: la hoja debe poder copiarse para restaurar
+      u ? xlFechaHora(u.fecha) : null
+    ];
+  }), 10);
+
+  // Hoja 3: Historial
+  xlHojaTabla(wb, 'Historial', [
+    { t: 'Fecha y hora', w: 17, fmt: FMT_FECHA_HORA }, { t: 'Tipo de evento', w: 22 }, { t: 'AWB', w: 14 },
+    { t: 'Caja', w: 7, centro: true }, { t: 'Cajas totales', w: 9, centro: true }, { t: 'Ubicación', w: 16 },
+    { t: 'Operador', w: 16 }, { t: 'Cliente', w: 30, wrap: true }
+  ], eventos.map(e => [
+    xlFechaHora(e.timestamp), e.tipoEvento, e.awb, e.cajaActual, e.cajasTotal, e.ubicacionFinal, e.operador, e.cliente
+  ]));
+
+  await descargarExcel(wb, manifiesto + '.xlsx');
+}
+
+async function exportarManifiesto(manifiesto, boton) {
+  const original = boton.textContent;
+  boton.disabled = true;
+  boton.textContent = 'Generando…';
+  let ExcelJS = null;
+  try { ExcelJS = await cargarExcelJS(); } catch (e) { console.warn(e); }
+  if (!ExcelJS) {
+    boton.disabled = false;
+    boton.textContent = original;
+    mostrarConfirmacion('EXCEL NO DISPONIBLE · SE DESCARGA EN CSV', 'YA_COMPLETA');
+    return exportarManifiestoCSV(manifiesto, boton);
+  }
+  try {
+    await exportarManifiestoExcel(manifiesto, ExcelJS);
+  } catch (err) {
+    console.error(err);
+    mostrarConfirmacion('NO SE PUDO EXPORTAR ' + manifiesto, 'YA_COMPLETA');
+  } finally {
+    boton.disabled = false;
+    boton.textContent = original;
+  }
+}
 
 // ============================================
 // TABS
