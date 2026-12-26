@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="style.css?v=2026-12-26-1" />
+<link rel="stylesheet" href="style.css?v=2026-12-26-2" />
 </head>
 <body>
   <div class="app">
@@ -30,6 +30,7 @@
       <button class="tab" data-tab="cliente" role="tab" aria-selected="false" type="button">Por cliente</button>
       <button class="tab" data-tab="manifiestos" role="tab" aria-selected="false" type="button">Manifiestos</button>
       <button class="tab" data-tab="exportar" role="tab" aria-selected="false" type="button">Exportar</button>
+      <button class="tab" data-tab="garaje" role="tab" aria-selected="false" type="button">Garaje Kevin</button>
       <button class="tab" data-tab="importar" role="tab" aria-selected="false" type="button">Importar</button>
       <button class="tab" data-tab="alertas" role="tab" aria-selected="false" type="button">Alertas <span class="tab__badge" id="alertasBadge" hidden>0</span></button>
     </nav>
@@ -160,6 +161,48 @@
         <div class="exportar-resumen" id="exportResumen"></div>
       </section>
 
+      <!-- TAB: RECEPCIÓN GARAJE — KEVIN (garaje de Evy) -->
+      <section class="tab-panel" id="tabGaraje" hidden>
+        <div class="garaje-vista" id="garajeVistaEscaneo">
+          <div>
+            <h2 class="garaje-titulo">Recepción garaje — Kevin</h2>
+            <p class="garaje-sub">Escanea aquí cada caja que llega al garaje. No modifica los registros del almacén.</p>
+          </div>
+
+          <div class="garaje-sesion">
+            <div class="import-fecha">
+              <label class="manual-entry__label" for="garajeFecha">Recepción del día</label>
+              <input type="date" id="garajeFecha" class="import-fecha__input" />
+            </div>
+            <p class="garaje-sub">Se compara con lo escaneado en el almacén ese mismo día.</p>
+            <p class="garaje-aviso-fecha" id="garajeAvisoFecha" hidden>
+              Estás viendo otro día: para escanear, vuelve a hoy.
+              <button type="button" class="alertas-quitar" id="garajeHoyBtn">Volver a hoy</button>
+            </p>
+          </div>
+
+          <form class="manual-entry" id="garajeForm" autocomplete="off">
+            <label class="manual-entry__label" for="garajeInput">AWB — pistola o manual</label>
+            <div class="manual-entry__row">
+              <input type="text" id="garajeInput" class="manual-entry__input garaje-input" placeholder="Y45132"
+                autocomplete="off" autocapitalize="characters" inputmode="text" />
+              <button type="submit" class="btn btn--primary" id="garajeBtn">Registrar</button>
+            </div>
+          </form>
+
+          <div class="camara-zona">
+            <button class="btn btn--camara" id="garajeCamaraBtn" type="button">📷 Escanear con cámara</button>
+            <div id="readerGaraje" class="reader" hidden></div>
+          </div>
+
+          <p class="error" id="garajeError" hidden></p>
+          <div id="garajeFicha" hidden></div>
+          <div class="garaje-resumen" id="garajeResumen"></div>
+        </div>
+
+        <div class="garaje-vista" id="garajeVistaCruce" hidden></div>
+      </section>
+
       <!-- TAB: IMPORTAR -->
       <section class="tab-panel" id="tabImportar" hidden>
         <div class="import-panel">
@@ -242,6 +285,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <!-- Al cambiar app.js o style.css, sube este número para que los navegadores no usen la versión vieja -->
-  <script src="app.js?v=2026-12-26-1"></script>
+  <script src="app.js?v=2026-12-26-2"></script>
 </body>
 </html>

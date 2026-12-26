@@ -259,6 +259,20 @@ const els = {
   exportVerBtn: document.getElementById('exportVerBtn'),
   exportResumen: document.getElementById('exportResumen'),
   exportMsg: document.getElementById('exportMsg'),
+  tabGaraje: document.getElementById('tabGaraje'),
+  garajeVistaEscaneo: document.getElementById('garajeVistaEscaneo'),
+  garajeVistaCruce: document.getElementById('garajeVistaCruce'),
+  garajeFecha: document.getElementById('garajeFecha'),
+  garajeAvisoFecha: document.getElementById('garajeAvisoFecha'),
+  garajeHoyBtn: document.getElementById('garajeHoyBtn'),
+  garajeForm: document.getElementById('garajeForm'),
+  garajeInput: document.getElementById('garajeInput'),
+  garajeBtn: document.getElementById('garajeBtn'),
+  garajeCamaraBtn: document.getElementById('garajeCamaraBtn'),
+  readerGaraje: document.getElementById('readerGaraje'),
+  garajeError: document.getElementById('garajeError'),
+  garajeFicha: document.getElementById('garajeFicha'),
+  garajeResumen: document.getElementById('garajeResumen'),
   tabConsultar: document.getElementById('tabConsultar'),
   consultaForm: document.getElementById('consultaForm'),
   consultaInput: document.getElementById('consultaInput'),
@@ -2574,7 +2588,12 @@ const XL_ESTADOS = {
   'COMPLETA': ['FFD9F2E3', 'FF1E7B45'],
   'PARCIAL': ['FFFFF1D6', 'FF8A5A00'],
   'PENDIENTE': ['FFFDE2E1', 'FFA1262B'],
-  'NO ESTA EN LA APP': ['FFE5E7EB', 'FF4B5563']
+  'NO ESTA EN LA APP': ['FFE5E7EB', 'FF4B5563'],
+  'COINCIDE': ['FFD9F2E3', 'FF1E7B45'],
+  'INCOMPLETA': ['FFFFF1D6', 'FF8A5A00'],
+  'FALTA EN GARAJE': ['FFFDE2E1', 'FFA1262B'],
+  'SIN ESCANEO EN ALMACEN': ['FFFFE4D6', 'FF9A3412'],
+  'NO EXISTE': ['FFE5E7EB', 'FF4B5563']
 };
 const FMT_FECHA_HORA = 'dd/mm/yyyy hh:mm';
 const FMT_FECHA = 'dd/mm/yyyy';
@@ -2991,6 +3010,742 @@ async function exportarManifiesto(manifiesto, boton) {
 }
 
 // ============================================
+// RECEPCIÓN GARAJE — KEVIN (garaje de Evy)
+// Se escanea caja por caja lo que llega al garaje y se cruza con lo que
+// se escaneó en el almacén ESE MISMO DÍA. Todo se guarda aparte:
+//   garaje/{AWB}       → cajas recibidas en el garaje (hora y operador)
+//   garajeRegistro/{id} → bitácora de cada lectura en el garaje
+// Las guías (`guias`) y el historial del almacén (`registro`) solo se leen.
+// ============================================
+const COL_GARAJE = 'garaje';
+const COL_GARAJE_REG = 'garajeRegistro';
+const ESTADOS_GARAJE = {
+  COINCIDE:    { titulo: 'Coincide con almacén', corto: 'Coincide', icono: '✔', color: 'var(--loc-palet01)', acento: 'PALET 01', excel: 'COINCIDE' },
+  INCOMPLETA:  { titulo: 'Faltan cajas', corto: 'Cajas incompletas', icono: '◐', color: 'var(--loc-palet02)', acento: 'PALET 02', excel: 'INCOMPLETA' },
+  SIN_ALMACEN: { titulo: 'Sin escaneo en almacén ese día', corto: 'Sin escaneo en almacén', icono: '⚠', color: 'var(--loc-palet03)', acento: 'PALET 03', excel: 'SIN ESCANEO EN ALMACEN' },
+  NO_EXISTE:   { titulo: 'No existe en ninguna base', corto: 'No existe', icono: '✖', color: 'var(--loc-piso)', acento: 'PISO', excel: 'NO EXISTE' },
+  REPETIDA:    { titulo: 'Ya registrada', corto: 'Ya registrada', icono: '↺', color: 'var(--loc-revisar)', acento: 'YA_COMPLETA', excel: 'REPETIDA' },
+  FALTA:       { titulo: 'Falta en el garaje', corto: 'Falta en el garaje', icono: '✖', color: 'var(--loc-piso)', acento: 'PISO', excel: 'FALTA EN GARAJE' }
+};
+let garajeDia = new Map();     // AWB → documento de garaje con cajas recibidas el día que se ve
+let almacenDia = new Map();    // AWB → escaneos del almacén ese día
+let garajeFechaCargada = '';
+let garajeCargadoEn = 0;
+let garajeVista = 'escaneo';   // 'escaneo' | 'cruce'
+let garajeFiltro = 'todas';
+let garajeCoincidenAbiertas = false;
+let camGaraje = null;
+let camGarajeActiva = false;
+const cacheRegistroAwb = new Map();   // AWB → { en, eventos } (5 minutos)
+
+function diaDe(ts) {
+  const d = aDate(ts);
+  if (!d) return '';
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+function rangoDia(fechaISO) {
+  const [y, m, d] = fechaISO.split('-').map(Number);
+  return [new Date(y, m - 1, d), new Date(y, m - 1, d + 1)];
+}
+
+function mensajeGaraje(texto) {
+  els.garajeError.textContent = texto || '';
+  els.garajeError.hidden = !texto;
+}
+
+function errorGaraje(err) {
+  console.error(err);
+  return err && err.code === 'permission-denied'
+    ? 'Firestore no dio permiso para la recepción del garaje. Revisa las reglas de seguridad: deben permitir leer y escribir las colecciones garaje y garajeRegistro.'
+    : 'Error de conexión. Intenta de nuevo.';
+}
+
+function infoDia(awb, evs) {
+  const ult = evs[evs.length - 1];
+  return { awb, eventos: evs, cliente: ult.cliente || '', manifiesto: ult.manifiesto || '', cajasTotal: ult.cajasTotal || 1, ultimo: ult.timestamp };
+}
+
+// Historial del almacén de una guía (solo lectura). Se guarda 5 minutos.
+async function eventosAlmacen(awb) {
+  const c = cacheRegistroAwb.get(awb);
+  if (c && Date.now() - c.en < 5 * 60000) return c.eventos;
+  const snap = await db.collection(COL_REGISTRO).where('awb', '==', awb).get();
+  const eventos = [];
+  snap.forEach(d => eventos.push(d.data()));
+  eventos.sort((a, b) => msDe(a.timestamp) - msDe(b.timestamp));
+  cacheRegistroAwb.set(awb, { en: Date.now(), eventos });
+  cacheFechasHistorial.set(awb, fechasDeEventos(eventos));
+  return eventos;
+}
+
+function estadoGuiaDia(g) {
+  if (!g.existe) return 'NO_EXISTE';
+  if (!almacenDia.has(g.awb)) return 'SIN_ALMACEN';
+  return (g.cajasRecibidas || 0) >= (g.cajas || 1) ? 'COINCIDE' : 'INCOMPLETA';
+}
+
+function cajasGarajeDia(g, fecha) {
+  const m = g.cajasGaraje || {};
+  return Object.keys(m).filter(k => m[k] && m[k].dia === fecha).length;
+}
+
+function ultimaGarajeDia(g, fecha) {
+  const m = g.cajasGaraje || {};
+  let u = null;
+  Object.keys(m).forEach(k => {
+    if (m[k] && (!fecha || m[k].dia === fecha) && (!u || msDe(m[k].fecha) > msDe(u))) u = m[k].fecha;
+  });
+  return u || g.ultimaRecepcion || null;
+}
+
+function aplicarModoFechaGaraje() {
+  const esHoy = (els.garajeFecha.value || hoyISO()) === hoyISO();
+  els.garajeInput.disabled = !esHoy;
+  els.garajeBtn.disabled = !esHoy;
+  els.garajeCamaraBtn.disabled = !esHoy;
+  els.garajeAvisoFecha.hidden = esHoy;
+  if (!esHoy && camGarajeActiva) detenerCamaraGaraje();
+}
+
+function abrirPestanaGaraje() {
+  if (!els.garajeFecha.value) els.garajeFecha.value = hoyISO();
+  cargarGaraje(false);
+  if (garajeVista === 'escaneo' && !els.garajeInput.disabled) els.garajeInput.focus();
+}
+
+// Carga lo escaneado en el almacén ese día y lo recibido en el garaje ese día
+async function cargarGaraje(forzar) {
+  const fecha = els.garajeFecha.value || hoyISO();
+  aplicarModoFechaGaraje();
+  if (!forzar && garajeFechaCargada === fecha && Date.now() - garajeCargadoEn < 120000) { renderGaraje(); return; }
+  const destino = garajeVista === 'cruce' ? els.garajeVistaCruce : els.garajeResumen;
+  destino.innerHTML = '<p class="cliente-loading">Cargando la recepción del ' + escapeHtml(tituloDia(fecha)) + '…</p>';
+  try {
+    const [ini, fin] = rangoDia(fecha);
+    const [snapReg, snapGar] = await Promise.all([
+      db.collection(COL_REGISTRO).where('timestamp', '>=', aTimestamp(ini)).where('timestamp', '<', aTimestamp(fin)).get(),
+      db.collection(COL_GARAJE).where('dias', 'array-contains', fecha).get()
+    ]);
+    if ((els.garajeFecha.value || hoyISO()) !== fecha) return;
+    const porAwb = {};
+    snapReg.forEach(d => {
+      const e = d.data();
+      if (e.tipoEvento === 'ESCANEO' && e.awb) (porAwb[e.awb] = porAwb[e.awb] || []).push(e);
+    });
+    almacenDia = new Map();
+    Object.keys(porAwb).forEach(a => {
+      porAwb[a].sort((x, y) => msDe(x.timestamp) - msDe(y.timestamp));
+      almacenDia.set(a, infoDia(a, porAwb[a]));
+    });
+    garajeDia = new Map();
+    snapGar.forEach(d => garajeDia.set(d.id, d.data()));
+    garajeFechaCargada = fecha;
+    garajeCargadoEn = Date.now();
+    renderGaraje();
+  } catch (err) {
+    destino.innerHTML = '<p class="error">' + escapeHtml(errorGaraje(err)) + '</p>';
+  }
+}
+
+function renderGaraje() {
+  if (garajeVista === 'cruce') renderCruceGaraje();
+  else renderResumenGaraje();
+}
+
+// --- Escaneo ---
+async function transaccionGaraje(awb, operador, dia, almacenHoy, ultAlm) {
+  const guiaRef = db.collection(COL_GUIAS).doc(awb);
+  const garRef = db.collection(COL_GARAJE).doc(awb);
+  const FV = firebase.firestore.FieldValue;
+  return db.runTransaction(async (tx) => {
+    const gs = await tx.get(guiaRef);
+    const gr = await tx.get(garRef);
+    const guia = gs.exists ? gs.data() : null;
+    const prev = gr.exists ? gr.data() : null;
+    const total = guia ? (guia.cajas || 1) : 1;
+    const recibidas = prev ? (prev.cajasRecibidas || 0) : 0;
+    const regRef = db.collection(COL_GARAJE_REG).doc();
+    const manifiesto = guia ? (guia.manifiesto || '') : (ultAlm ? (ultAlm.manifiesto || '') : '');
+    const cliente = guia ? (guia.cliente || '') : (ultAlm ? (ultAlm.cliente || '') : '');
+    const evento = { timestamp: FV.serverTimestamp(), dia, awb, cajasTotal: total, operador, manifiesto, cliente };
+
+    if (recibidas >= total) {
+      tx.set(regRef, Object.assign({}, evento, { caja: null, resultado: 'REPETIDA' }));
+      return { repetida: true, estado: 'REPETIDA', guia, gdoc: prev, total, caja: null };
+    }
+
+    const caja = recibidas + 1;
+    const estado = !guia ? 'NO_EXISTE' : (!almacenHoy ? 'SIN_ALMACEN' : (caja >= total ? 'COINCIDE' : 'INCOMPLETA'));
+    const datos = {
+      awb, existe: !!guia, cajas: total, cajasRecibidas: caja, cliente, manifiesto,
+      consignatario: guia ? (guia.consignatario || '') : '',
+      casillero: guia ? (guia.casillero || '') : '',
+      tipoCliente: guia ? (guia.tipoCliente || '') : '',
+      pesoTotal: guia && guia.pesoTotal != null ? guia.pesoTotal : null,
+      cajasAlmacen: guia ? (guia.cajasEscaneadas || 0) : 0,
+      ultimoEscaneoAlmacen: ultAlm ? ultAlm.timestamp : null,
+      enHistorial: !!ultAlm,
+      ultimaRecepcion: FV.serverTimestamp(),
+      dias: FV.arrayUnion(dia),
+      cajasGaraje: { [caja]: { fecha: FV.serverTimestamp(), operador, dia } }
+    };
+    tx.set(garRef, datos, { merge: true });
+    tx.set(regRef, Object.assign({}, evento, { caja, resultado: estado }));
+
+    // Copia local para la pantalla (la hora del servidor llega al recargar)
+    const ahora = new Date();
+    const cajasGaraje = Object.assign({}, prev && prev.cajasGaraje);
+    cajasGaraje[caja] = { fecha: ahora, operador, dia };
+    const dias = [...new Set([...((prev && prev.dias) || []), dia])];
+    const gdoc = Object.assign({}, prev, datos, { ultimaRecepcion: ahora, cajasGaraje, dias });
+    return { repetida: false, estado, guia, gdoc, total, caja };
+  });
+}
+
+async function procesarGaraje(awbRaw) {
+  mensajeGaraje('');
+  const operador = els.operadorInput.value.trim();
+  if (!operador) {
+    mensajeGaraje('Escribe el nombre del operador antes de escanear.');
+    els.operadorInput.focus();
+    return;
+  }
+  const dia = hoyISO();
+  if (els.garajeFecha.value !== dia) { els.garajeFecha.value = dia; await cargarGaraje(true); }
+  const awb = normalizarAwb(awbRaw);
+  if (!awb) return;
+  els.garajeInput.value = '';
+  els.garajeBtn.disabled = true;
+  els.garajeBtn.textContent = 'Registrando…';
+  const alerta = alertas[awb];
+
+  try {
+    const eventos = await eventosAlmacen(awb);
+    const escaneos = eventos.filter(e => e.tipoEvento === 'ESCANEO' && e.timestamp);
+    const delDia = escaneos.filter(e => diaDe(e.timestamp) === dia);
+    if (delDia.length) almacenDia.set(awb, infoDia(awb, delDia));
+    const ultAlm = escaneos.length ? escaneos[escaneos.length - 1] : null;
+
+    const r = await transaccionGaraje(awb, operador, dia, almacenDia.has(awb), ultAlm);
+    if (r.gdoc) garajeDia.set(awb, r.gdoc);
+
+    els.garajeFicha.innerHTML = '<div class="garaje-ficha">' + htmlFichaGaraje({
+      awb, estado: r.estado, caja: r.caja, total: r.total, guia: r.guia, gdoc: r.gdoc, eventos, ultAlm
+    }, 'escaneo') + '</div>';
+    els.garajeFicha.hidden = false;
+
+    const cartel = {
+      COINCIDE: 'COINCIDE · CAJA ' + r.caja + '/' + r.total,
+      INCOMPLETA: 'FALTAN CAJAS · ' + r.caja + '/' + r.total,
+      SIN_ALMACEN: 'SIN ESCANEO EN ALMACÉN',
+      NO_EXISTE: 'NO EXISTE EN NINGUNA BASE',
+      REPETIDA: 'YA REGISTRADA'
+    }[r.estado];
+    mostrarConfirmacion(cartel, ESTADOS_GARAJE[r.estado].acento);
+    if (r.estado === 'COINCIDE' || r.estado === 'INCOMPLETA') feedback(true);
+    else if (r.estado === 'REPETIDA') beep(false);
+    else feedback(false);
+
+    renderResumenGaraje();
+    if (alerta) dispararAlertaGuia(awb, alerta, 'Recepción en el garaje · ' + ESTADOS_GARAJE[r.estado].titulo, operador);
+  } catch (err) {
+    if (alerta) dispararAlertaGuia(awb, alerta, 'Error de conexión: la recepción no se registró.', null);
+    else feedback(false);
+    mensajeGaraje(errorGaraje(err));
+  } finally {
+    els.garajeBtn.textContent = 'Registrar';
+    aplicarModoFechaGaraje();
+  }
+}
+
+// --- Ficha de la guía (igual que en Escanear, con almacén y garaje) ---
+function htmlFichaGaraje(d, modo) {
+  const est = ESTADOS_GARAJE[d.estado];
+  const g = d.guia;
+  const gd = d.gdoc || {};
+  const total = d.total || (g ? (g.cajas || 1) : 1);
+  const recibidas = gd.cajasRecibidas || 0;
+  const cajasG = gd.cajasGaraje || {};
+  const cajaVer = d.caja || recibidas || 1;
+  const fG = cajasG[cajaVer];
+  const ultG = ultimaGarajeDia(gd, null);
+
+  let sub = '';
+  if (d.estado === 'COINCIDE') {
+    sub = 'Recibida en el garaje' + (fG ? ' el ' + fechaHoraLarga(fG.fecha) + (fG.operador ? ' por ' + fG.operador : '') : '');
+  } else if (d.estado === 'INCOMPLETA') {
+    const faltan = total - recibidas;
+    sub = 'Caja ' + recibidas + ' de ' + total + ' recibida · ' + (faltan === 1 ? 'falta 1 caja' : 'faltan ' + faltan + ' cajas');
+  } else if (d.estado === 'SIN_ALMACEN') {
+    sub = d.ultAlm ? 'Se escaneó en el almacén el ' + fechaHoraLarga(d.ultAlm.timestamp) + ', no ese día.'
+      : 'Nunca se escaneó al ingresar al almacén.';
+  } else if (d.estado === 'NO_EXISTE') {
+    sub = (d.ultAlm || gd.enHistorial) ? 'No está en las guías actuales, pero aparece en el historial (su manifiesto se borró).'
+      : 'No está en ningún manifiesto ni en el historial. Quedó anotada para revisarla.';
+  } else if (d.estado === 'REPETIDA') {
+    sub = (total === 1 ? 'Su caja ya se recibió' : 'Sus ' + total + ' cajas ya se recibieron') + ' en el garaje' +
+      (ultG ? ' (última: ' + fechaHoraLarga(ultG) + ')' : '') + '. No se cuenta dos veces.';
+  } else if (d.estado === 'FALTA') {
+    sub = 'Se escaneó en el almacén ese día, pero no llegó al garaje.';
+  }
+
+  let html = '<div class="garaje-aviso" style="--g-accent: ' + est.color + '">' +
+    '<span class="garaje-aviso__icono" aria-hidden="true">' + est.icono + '</span>' +
+    '<span class="garaje-aviso__texto"><span class="garaje-aviso__titulo">' + escapeHtml(est.titulo) + '</span>' +
+    '<span class="garaje-aviso__sub">' + escapeHtml(sub) + '</span></span></div>';
+
+  const boton = modo === 'cruce'
+    ? '<button type="button" class="btn btn--ghost" data-garaje-cerrar>Cerrar ficha</button>'
+    : '<button type="button" class="btn btn--confirm" data-garaje-otra>Registrar otra guía</button>';
+
+  if (!g) {
+    html += '<dl class="datastrip">' + filaDato('AWB', d.awb) +
+      (gd.manifiesto ? filaDato('Manifiesto', gd.manifiesto) : '') +
+      (gd.cliente ? filaDato('Cliente', gd.cliente) : '') +
+      (ultG ? filaDato('Recepción garaje', fechaHoraLarga(ultG)) : '') + '</dl>';
+    return html + boton;
+  }
+
+  const fechasAlm = combinarFechas(g, fechasGuardadas(g), fechasDeEventos(d.eventos || []));
+  const ubis = {};
+  (g.ubicaciones || []).forEach(u => { ubis[u.caja] = u.ubicacion; });
+  const ubicCaja = ubis[cajaVer];
+  const valor = ubicCaja || g.ubicacionSugerida || '—';
+  html += '<div class="placard" style="--loc-accent: ' + (ACCENTS[valor] || 'var(--text-muted)') + '">' +
+    '<span class="placard__label">' + escapeHtml(ubicCaja ? 'Ubicación en almacén · caja ' + cajaVer : 'Ubicación sugerida') + '</span>' +
+    '<span class="placard__value">' + escapeHtml(valor) + '</span></div>';
+
+  const completaG = recibidas >= total;
+  html += '<div class="garaje-badges">' +
+    '<span class="caja-badge" data-completa="' + completaG + '">GARAJE: CAJA ' + recibidas + ' / ' + total + (completaG ? ' · COMPLETA' : '') + '</span>' +
+    '<span class="caja-badge">ALMACÉN: ' + Math.min(g.cajasEscaneadas || 0, total) + ' / ' + total + '</span></div>';
+
+  const uAlm = ultimaFecha(fechasAlm);
+  html += '<dl class="datastrip">' +
+    filaDato('AWB', g.awb) +
+    filaDato('Manifiesto', textoManifiesto(g.manifiesto)) +
+    filaDato('Escaneo almacén', uAlm ? fechaHoraLarga(uAlm.fecha) + (total > 1 ? ' · caja ' + uAlm.caja : '') : 'Sin escanear') +
+    filaDato('Recepción garaje', fG ? fechaHoraLarga(fG.fecha) + (total > 1 ? ' · caja ' + cajaVer : '') : 'Pendiente') +
+    filaDato('Cliente', g.cliente || '—') +
+    filaDato('Peso Total', (typeof g.pesoTotal === 'number' ? g.pesoTotal.toFixed(2) : g.pesoTotal) + ' kg') +
+    filaDato('Tipo Cliente', g.tipoCliente || '—') +
+    filaDato('Casillero', g.casillero || '—') +
+    '</dl>';
+
+  let filas = '';
+  for (let c = 1; c <= total; c++) {
+    const fa = fechasAlm[c];
+    const fg = cajasG[c];
+    filas += '<div class="ubicacion-caja garaje-caja" data-actual="' + (c === d.caja) + '">' +
+      '<span class="ubicacion-caja__info">' +
+        '<span class="ubicacion-caja__num">Caja ' + c + ' / ' + total + '</span>' +
+        '<span class="ubicacion-caja__fecha">' + escapeHtml(fa ? 'Almacén ' + fechaHoraLarga(fa.fecha) + (fa.operador ? ' · ' + fa.operador : '') : 'Almacén: sin escanear') + '</span>' +
+        '<span class="ubicacion-caja__fecha">' + escapeHtml(fg ? 'Garaje ' + fechaHoraLarga(fg.fecha) + (fg.operador ? ' · ' + fg.operador : '') : 'Garaje: pendiente') + '</span>' +
+      '</span>' +
+      '<span class="ubicacion-caja__loc">' + escapeHtml(ubis[c] || '—') + '</span>' +
+    '</div>';
+  }
+  html += '<div class="ubicaciones-cajas"><div class="ubicaciones-cajas__titulo">Cajas: almacén y garaje</div>' + filas + '</div>';
+  return html + boton;
+}
+
+async function abrirFichaGaraje(awb, estadoForzado, modo) {
+  const cont = modo === 'cruce' ? document.getElementById('garajeFichaCruce') : els.garajeFicha;
+  if (!cont) return;
+  cont.hidden = false;
+  cont.innerHTML = '<p class="cliente-loading">Cargando ' + escapeHtml(awb) + '…</p>';
+  try {
+    const [gs, eventos] = await Promise.all([db.collection(COL_GUIAS).doc(awb).get(), eventosAlmacen(awb)]);
+    const guia = gs.exists ? gs.data() : null;
+    let gdoc = garajeDia.get(awb) || null;
+    if (!gdoc && estadoForzado !== 'FALTA') {
+      const s = await db.collection(COL_GARAJE).doc(awb).get();
+      gdoc = s.exists ? s.data() : null;
+    }
+    const escaneos = eventos.filter(e => e.tipoEvento === 'ESCANEO' && e.timestamp);
+    const ultAlm = escaneos.length ? escaneos[escaneos.length - 1] : null;
+    const estado = estadoForzado || (gdoc ? estadoGuiaDia(gdoc) : 'FALTA');
+    cont.innerHTML = '<div class="garaje-ficha">' + htmlFichaGaraje({
+      awb, estado, caja: null, total: guia ? (guia.cajas || 1) : 1, guia, gdoc, eventos, ultAlm
+    }, modo) + '</div>';
+    if (cont.scrollIntoView) cont.scrollIntoView({ block: 'nearest' });
+  } catch (err) {
+    cont.innerHTML = '<p class="error">' + escapeHtml(errorGaraje(err)) + '</p>';
+  }
+}
+
+// --- Resumen en vivo (debajo del escaneo) ---
+function filaGaraje(awb, estado, der, sub, conPunto, estadoAttr) {
+  const est = ESTADOS_GARAJE[estado];
+  return '<button type="button" class="garaje-fila" data-garaje-awb="' + encodeURIComponent(awb) + '"' +
+    (estadoAttr ? ' data-garaje-estado="' + estadoAttr + '"' : '') + '>' +
+    '<span class="garaje-fila__top"><span class="garaje-fila__awb">' +
+      (conPunto ? '<span class="garaje-punto" style="background: ' + est.color + '"></span>' : '') + escapeHtml(awb) + '</span>' +
+    '<span class="garaje-fila__der">' + escapeHtml(der) + '</span></span>' +
+    (sub ? '<span class="garaje-fila__sub">' + escapeHtml(sub) + '</span>' : '') +
+  '</button>';
+}
+
+function renderResumenGaraje() {
+  const fecha = garajeFechaCargada || els.garajeFecha.value || hoyISO();
+  const docs = [...garajeDia.values()];
+  const cuenta = { COINCIDE: 0, INCOMPLETA: 0, SIN_ALMACEN: 0, NO_EXISTE: 0 };
+  let cajas = 0;
+  docs.forEach(g => { cuenta[estadoGuiaDia(g)]++; cajas += cajasGarajeDia(g, fecha); });
+  const esperadas = almacenDia.size;
+  const llegaron = docs.filter(g => almacenDia.has(g.awb)).length;
+  const pct = esperadas ? Math.round(llegaron / esperadas * 100) : 0;
+  const tile = (n, etiqueta, color) => '<div class="kpi"><span class="kpi__valor" style="color: ' + color + '">' + n + '</span><span class="kpi__label">' + etiqueta + '</span></div>';
+
+  let html = '<div class="kpis">' +
+    '<div class="kpi kpi--principal"><span class="kpi__valor">' + docs.length + '</span>' +
+      '<span class="kpi__label">guías recibidas en el garaje · ' + cajas + (cajas === 1 ? ' caja' : ' cajas') + '</span></div>' +
+    tile(cuenta.COINCIDE, 'Coinciden', 'var(--loc-palet01)') +
+    tile(cuenta.INCOMPLETA, 'Faltan cajas', 'var(--loc-palet02)') +
+    tile(cuenta.SIN_ALMACEN, 'Sin escaneo en almacén', 'var(--loc-palet03)') +
+    tile(cuenta.NO_EXISTE, 'No existen', 'var(--loc-piso)') +
+  '</div>';
+
+  html += '<div class="garaje-progreso">' + (esperadas
+    ? '<div class="garaje-progreso__texto"><span>' + llegaron + ' de ' + esperadas + ' guías escaneadas en almacén ese día</span><span>' + pct + '%</span></div>' +
+      '<div class="garaje-progreso__track"><div class="garaje-progreso__fill" style="width: ' + pct + '%"></div></div>'
+    : '<div class="garaje-progreso__texto"><span>Ese día no hubo escaneos en el almacén.</span></div>') + '</div>';
+
+  const recientes = docs.slice().sort((a, b) => msDe(ultimaGarajeDia(b, fecha)) - msDe(ultimaGarajeDia(a, fecha))).slice(0, 8);
+  html += '<div class="garaje-cabecera-lista"><h3 class="garaje-cabecera-lista__titulo">Últimos escaneos</h3>' +
+    '<button type="button" class="garaje-enlace" data-garaje-actualizar>Actualizar</button></div>';
+  if (recientes.length) {
+    html += '<div class="garaje-lista">' + recientes.map(g => {
+      const e = estadoGuiaDia(g);
+      return filaGaraje(g.awb, e, horaDe(ultimaGarajeDia(g, fecha)),
+        'Caja ' + (g.cajasRecibidas || 0) + '/' + (g.cajas || 1) + ' · ' + ESTADOS_GARAJE[e].corto + (g.manifiesto ? ' · ' + g.manifiesto : ''), true);
+    }).join('') + '</div>';
+  } else {
+    html += '<p class="cliente-empty">Todavía no se recibió nada en el garaje este día.</p>';
+  }
+
+  html += '<div class="garaje-acciones"><button type="button" class="btn btn--confirm" data-garaje-terminar>Terminar recepción y ver cruce</button>' +
+    '<p class="garaje-nota" style="margin: 0; text-align: center">Puedes seguir escaneando después: el cruce se actualiza solo.</p></div>';
+  els.garajeResumen.innerHTML = html;
+}
+
+// --- Cruce con el almacén ---
+function datosCruce() {
+  const fecha = garajeFechaCargada;
+  const grupos = { FALTA: [], INCOMPLETA: [], SIN_ALMACEN: [], NO_EXISTE: [], COINCIDE: [] };
+  garajeDia.forEach(g => grupos[estadoGuiaDia(g)].push(g));
+  almacenDia.forEach((info, awb) => { if (!garajeDia.has(awb)) grupos.FALTA.push(info); });
+  Object.keys(grupos).forEach(k => grupos[k].sort((a, b) => String(a.awb).localeCompare(String(b.awb))));
+  const esperadas = almacenDia.size;
+  const llegaron = grupos.COINCIDE.length + grupos.INCOMPLETA.length;
+  return { fecha, grupos, esperadas, llegaron };
+}
+
+function textoFilaCruce(k, x, fecha) {
+  const plural = n => n === 1 ? ' caja' : ' cajas';
+  if (k === 'FALTA') {
+    const ult = x.eventos[x.eventos.length - 1];
+    return [(x.manifiesto || '—') + ' · ' + x.cajasTotal + plural(x.cajasTotal),
+      (x.cliente || 'Sin cliente') + ' · almacén ' + horaDe(x.ultimo) + (ult && ult.ubicacionFinal ? ' · ' + ult.ubicacionFinal : '')];
+  }
+  if (k === 'INCOMPLETA') {
+    return ['garaje ' + (x.cajasRecibidas || 0) + '/' + (x.cajas || 1) + ' · almacén ' + Math.min(x.cajasAlmacen || 0, x.cajas || 1) + '/' + (x.cajas || 1),
+      (x.cliente || '') + (x.manifiesto ? ' · ' + x.manifiesto : '')];
+  }
+  if (k === 'SIN_ALMACEN') {
+    return [(x.manifiesto || '—') + ' · garaje ' + (x.cajasRecibidas || 0) + '/' + (x.cajas || 1),
+      x.ultimoEscaneoAlmacen ? 'Almacén: ' + fechaHoraLarga(x.ultimoEscaneoAlmacen) + ' (otro día)' : 'Nunca se escaneó en el almacén'];
+  }
+  if (k === 'NO_EXISTE') {
+    return ['garaje ' + horaDe(ultimaGarajeDia(x, fecha)),
+      x.enHistorial ? 'Aparece en el historial (manifiesto borrado)' : 'Revisar el código'];
+  }
+  return [(x.manifiesto || '—') + ' · ' + (x.cajasRecibidas || 0) + '/' + (x.cajas || 1),
+    (x.cliente || '') + ' · garaje ' + horaDe(ultimaGarajeDia(x, fecha))];
+}
+
+function renderCruceGaraje() {
+  const x = datosCruce();
+  const g = x.grupos;
+  const pct = x.esperadas ? Math.round(x.llegaron / x.esperadas * 100) : 0;
+  const ancho = n => (x.esperadas ? (n / x.esperadas * 100).toFixed(1) : 0) + '%';
+  const todas = g.FALTA.length + g.INCOMPLETA.length + g.SIN_ALMACEN.length + g.NO_EXISTE.length + g.COINCIDE.length;
+
+  let html = '<button type="button" class="manifiesto-detalle__volver" data-garaje-volver>← Seguir escaneando</button>' +
+    '<div><h2 class="garaje-titulo">Cruce con el almacén</h2>' +
+    '<p class="garaje-sub">Recepción del ' + escapeHtml(tituloDia(x.fecha)) + ' en el garaje, comparada con lo escaneado en el almacén ese día.</p></div>' +
+    '<div id="garajeFichaCruce" class="garaje-ficha-cruce" hidden></div>';
+
+  html += '<div class="garaje-cruce-resumen">' +
+    '<div class="garaje-cruce-resumen__num"><span class="garaje-cruce-resumen__valor">' + x.llegaron + '</span>' +
+    '<span class="garaje-cruce-resumen__texto">de ' + x.esperadas + ' guías escaneadas en almacén llegaron al garaje · ' + pct + '%</span></div>' +
+    '<div class="garaje-barra" role="img" aria-label="' + g.COINCIDE.length + ' coinciden, ' + g.INCOMPLETA.length + ' incompletas, ' + g.FALTA.length + ' faltan">' +
+      '<div style="width: ' + ancho(g.COINCIDE.length) + '; background: var(--loc-palet01)"></div>' +
+      '<div style="width: ' + ancho(g.INCOMPLETA.length) + '; background: var(--loc-palet02)"></div>' +
+      '<div style="width: ' + ancho(g.FALTA.length) + '; background: var(--loc-piso)"></div></div>' +
+    '<div class="garaje-leyenda"><span><i style="background: var(--loc-palet01)"></i>' + g.COINCIDE.length + ' coinciden</span>' +
+      '<span><i style="background: var(--loc-palet02)"></i>' + g.INCOMPLETA.length + ' incompletas</span>' +
+      '<span><i style="background: var(--loc-piso)"></i>' + g.FALTA.length + ' faltan</span></div>' +
+  '</div>';
+
+  const chips = [['todas', 'Todas', todas, 'var(--text)'], ['COINCIDE', 'Coinciden', g.COINCIDE.length], ['FALTA', 'Faltan', g.FALTA.length],
+    ['INCOMPLETA', 'Incompletas', g.INCOMPLETA.length], ['SIN_ALMACEN', 'Sin almacén', g.SIN_ALMACEN.length], ['NO_EXISTE', 'No existen', g.NO_EXISTE.length]];
+  html += '<div class="garaje-chips" role="group" aria-label="Filtrar">' + chips.map(c =>
+    '<button type="button" class="garaje-chip" data-garaje-filtro="' + c[0] + '" data-activo="' + (garajeFiltro === c[0]) + '"' +
+    ' style="--g-accent: ' + (c[3] || ESTADOS_GARAJE[c[0]].color) + '">' + c[1] + ' · ' + c[2] + '</button>').join('') + '</div>';
+  html += '<p class="garaje-nota">Toca una guía para ver su ficha completa.</p>';
+
+  const secciones = [
+    ['FALTA', 'Faltan en el garaje', 'Se escanearon en el almacén ese día, pero no llegaron al garaje.'],
+    ['INCOMPLETA', 'Cajas incompletas', 'Llegaron al garaje, pero no todas sus cajas.'],
+    ['SIN_ALMACEN', 'Llegaron sin escaneo en almacén ese día', ''],
+    ['NO_EXISTE', 'No existen en ninguna base', ''],
+    ['COINCIDE', 'Coinciden', 'Todas sus cajas llegaron al garaje.']
+  ];
+  let alguna = false;
+  secciones.forEach(([k, titulo, desc]) => {
+    if (garajeFiltro !== 'todas' && garajeFiltro !== k) return;
+    const lista = g[k];
+    if (!lista.length && garajeFiltro === 'todas') return;
+    alguna = true;
+    html += '<section class="garaje-seccion" style="--g-accent: ' + ESTADOS_GARAJE[k].color + '">' +
+      '<h3 class="garaje-seccion__titulo">' + ESTADOS_GARAJE[k].icono + ' ' + titulo + ' · ' + lista.length + '</h3>' +
+      (desc ? '<p class="garaje-seccion__desc">' + desc + '</p>' : '');
+    if (!lista.length) {
+      html += '<p class="cliente-empty">Ninguna.</p>';
+    } else if (k === 'COINCIDE' && !garajeCoincidenAbiertas && garajeFiltro !== 'COINCIDE') {
+      html += '<div class="garaje-lista"><button type="button" class="garaje-fila" data-garaje-coinciden><span class="garaje-fila__top">' +
+        '<span>Ver las ' + lista.length + ' guías</span><span class="garaje-fila__der">▸</span></span></button></div>';
+    } else {
+      html += '<div class="garaje-lista">' + lista.map(it => {
+        const t = textoFilaCruce(k, it, x.fecha);
+        return filaGaraje(it.awb, k, t[0], t[1], false, k === 'FALTA' ? 'FALTA' : '');
+      }).join('') + '</div>';
+    }
+    html += '</section>';
+  });
+  if (!alguna) html += '<p class="cliente-empty">Ese día no hubo escaneos en el almacén ni recepciones en el garaje.</p>';
+
+  html += '<div class="garaje-acciones">' +
+    '<button type="button" class="btn btn--confirm" id="garajeExportBtn"' + (todas ? '' : ' disabled') + '>⬇ Exportar cruce a Excel</button>' +
+    '<button type="button" class="btn btn--ghost" data-garaje-volver>Seguir escaneando</button></div>';
+  els.garajeVistaCruce.innerHTML = html;
+}
+
+function verCruceGaraje() {
+  garajeVista = 'cruce';
+  garajeFiltro = 'todas';
+  garajeCoincidenAbiertas = false;
+  if (camGarajeActiva) detenerCamaraGaraje();
+  els.garajeVistaEscaneo.hidden = true;
+  els.garajeVistaCruce.hidden = false;
+  cargarGaraje(true);
+}
+
+function volverEscaneoGaraje() {
+  garajeVista = 'escaneo';
+  els.garajeVistaCruce.hidden = true;
+  els.garajeVistaEscaneo.hidden = false;
+  renderResumenGaraje();
+  if (!els.garajeInput.disabled) els.garajeInput.focus();
+}
+
+// --- Exportar el cruce ---
+function filasCruce(x) {
+  const filas = [];
+  ['FALTA', 'INCOMPLETA', 'SIN_ALMACEN', 'NO_EXISTE', 'COINCIDE'].forEach(k => {
+    x.grupos[k].forEach(it => {
+      if (k === 'FALTA') {
+        filas.push({
+          estado: ESTADOS_GARAJE.FALTA.excel, awb: it.awb, manifiesto: it.manifiesto, cliente: it.cliente, cajas: it.cajasTotal,
+          cajasAlmacen: new Set(it.eventos.map(e => e.cajaActual)).size, escaneoAlmacen: it.ultimo,
+          cajasGaraje: 0, primeraGaraje: null, ultimaGaraje: null, recibidoPor: '',
+          ubicacion: it.eventos.map(e => 'Caja ' + e.cajaActual + ': ' + (e.ubicacionFinal || '')).join(' | '),
+          observacion: 'Escaneada en almacén ese día, no llegó al garaje'
+        });
+        return;
+      }
+      const alm = almacenDia.get(it.awb);
+      const cajasG = it.cajasGaraje || {};
+      const fechas = Object.keys(cajasG).map(c => cajasG[c].fecha).filter(Boolean).sort((a, b) => msDe(a) - msDe(b));
+      const ops = [...new Set(Object.keys(cajasG).map(c => cajasG[c].operador).filter(Boolean))].join(', ');
+      const obs = {
+        INCOMPLETA: 'Faltan ' + ((it.cajas || 1) - (it.cajasRecibidas || 0)) + ' caja(s) en el garaje',
+        SIN_ALMACEN: it.ultimoEscaneoAlmacen ? 'Escaneada en almacén otro día' : 'Nunca escaneada en almacén',
+        NO_EXISTE: it.enHistorial ? 'Aparece en el historial (manifiesto borrado)' : 'Revisar el código',
+        COINCIDE: ''
+      }[k];
+      filas.push({
+        estado: ESTADOS_GARAJE[k].excel, awb: it.awb, manifiesto: it.manifiesto, cliente: it.cliente, cajas: it.cajas || 1,
+        cajasAlmacen: alm ? new Set(alm.eventos.map(e => e.cajaActual)).size : 0,
+        escaneoAlmacen: alm ? alm.ultimo : it.ultimoEscaneoAlmacen,
+        cajasGaraje: it.cajasRecibidas || 0, primeraGaraje: fechas[0] || null, ultimaGaraje: fechas[fechas.length - 1] || null,
+        recibidoPor: ops,
+        ubicacion: alm ? alm.eventos.map(e => 'Caja ' + e.cajaActual + ': ' + (e.ubicacionFinal || '')).join(' | ') : '',
+        observacion: obs
+      });
+    });
+  });
+  return filas;
+}
+
+async function exportarCruceGaraje(boton) {
+  const x = datosCruce();
+  const filas = filasCruce(x);
+  const original = boton.textContent;
+  boton.disabled = true;
+  boton.textContent = 'Preparando Excel…';
+  let ExcelJS = null;
+  try { ExcelJS = await cargarExcelJS(); } catch (e) { console.warn(e); }
+  try {
+    if (!ExcelJS) {
+      const lineas = [csvLinea(['Estado del cruce', 'AWB', 'Manifiesto', 'Cliente', 'Cajas', 'Cajas escaneadas en almacen ese dia',
+        'Ultimo escaneo en almacen', 'Cajas recibidas en garaje', 'Primera recepcion en garaje', 'Ultima recepcion en garaje',
+        'Recibido por', 'Ubicacion en almacen', 'Observacion'])];
+      filas.forEach(f => lineas.push(csvLinea([f.estado, f.awb, f.manifiesto, f.cliente, f.cajas, f.cajasAlmacen,
+        formatearFecha(f.escaneoAlmacen), f.cajasGaraje, formatearFecha(f.primeraGaraje), formatearFecha(f.ultimaGaraje),
+        f.recibidoPor, f.ubicacion, f.observacion])));
+      descargarCSV('garaje_' + x.fecha + '_cruce.csv', lineas.join('\n'));
+      mostrarConfirmacion('EXCEL NO DISPONIBLE · SE DESCARGÓ CSV', 'YA_COMPLETA');
+      return;
+    }
+    const wb = nuevoLibro(ExcelJS);
+    const g = x.grupos;
+    let cajasDia = 0;
+    garajeDia.forEach(d => { cajasDia += cajasGarajeDia(d, x.fecha); });
+
+    const ws = wb.addWorksheet('Resumen');
+    ws.pageSetup = { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+    ws.columns = [{ width: 46 }, { width: 16 }];
+    const titulo = tituloDia(x.fecha);
+    xlTitulo(ws, 1, 'Recepción garaje — Kevin · ' + titulo.charAt(0).toUpperCase() + titulo.slice(1), textoExportado());
+    xlTabla(ws, 4, [{ t: 'Indicador' }, { t: 'Valor', centro: true }], [
+      ['Guías escaneadas en almacén ese día (esperadas)', x.esperadas],
+      ['Guías recibidas en el garaje', garajeDia.size],
+      ['Cajas recibidas en el garaje', cajasDia],
+      ['Llegaron de las esperadas', x.llegaron],
+      ['Avance', x.esperadas ? x.llegaron / x.esperadas : 0],
+      ['Coinciden', g.COINCIDE.length],
+      ['Cajas incompletas', g.INCOMPLETA.length],
+      ['Faltan en el garaje', g.FALTA.length],
+      ['Llegaron sin escaneo en almacén ese día', g.SIN_ALMACEN.length],
+      ['No existen en ninguna base', g.NO_EXISTE.length]
+    ]);
+    ws.getRow(9).getCell(2).numFmt = '0%';
+
+    xlHojaTabla(wb, 'Cruce', [
+      { t: 'Estado del cruce', w: 24, centro: true }, { t: 'AWB', w: 14 }, { t: 'Manifiesto', w: 12 },
+      { t: 'Cliente', w: 30, wrap: true }, { t: 'Cajas', w: 8, centro: true },
+      { t: 'Cajas escaneadas en almacén ese día', w: 13, centro: true }, { t: 'Último escaneo en almacén', w: 17, fmt: FMT_FECHA_HORA },
+      { t: 'Cajas recibidas en garaje', w: 12, centro: true }, { t: 'Primera recepción en garaje', w: 17, fmt: FMT_FECHA_HORA },
+      { t: 'Última recepción en garaje', w: 17, fmt: FMT_FECHA_HORA }, { t: 'Recibido por', w: 16 },
+      { t: 'Ubicación en almacén', w: 30, wrap: true }, { t: 'Observación', w: 34, wrap: true }
+    ], filas.map(f => [
+      f.estado, f.awb, f.manifiesto, f.cliente, f.cajas, f.cajasAlmacen, xlFechaHora(f.escaneoAlmacen),
+      f.cajasGaraje, xlFechaHora(f.primeraGaraje), xlFechaHora(f.ultimaGaraje), f.recibidoPor, f.ubicacion, f.observacion
+    ]), 1);
+
+    const detalle = [];
+    garajeDia.forEach(d => {
+      const m = d.cajasGaraje || {};
+      Object.keys(m).forEach(c => {
+        if (!m[c] || m[c].dia !== x.fecha) return;
+        detalle.push([m[c].fecha, d.awb, parseInt(c, 10), d.cajas || 1, m[c].operador || '', ESTADOS_GARAJE[estadoGuiaDia(d)].excel, d.manifiesto, d.cliente]);
+      });
+    });
+    detalle.sort((a, b) => msDe(a[0]) - msDe(b[0]));
+    xlHojaTabla(wb, 'Detalle garaje por caja', [
+      { t: 'Fecha y hora', w: 17, fmt: FMT_FECHA_HORA }, { t: 'AWB', w: 14 }, { t: 'Caja', w: 7, centro: true },
+      { t: 'Cajas totales', w: 9, centro: true }, { t: 'Recibido por', w: 16 }, { t: 'Estado del cruce', w: 24, centro: true },
+      { t: 'Manifiesto', w: 12 }, { t: 'Cliente', w: 30, wrap: true }
+    ], detalle.map(r => [xlFechaHora(r[0])].concat(r.slice(1))), 6);
+
+    await descargarExcel(wb, 'garaje_' + x.fecha + '.xlsx');
+  } catch (err) {
+    console.error(err);
+    mostrarConfirmacion('NO SE PUDO EXPORTAR', 'YA_COMPLETA');
+  } finally {
+    boton.disabled = false;
+    boton.textContent = original;
+  }
+}
+
+// --- Cámara propia del garaje ---
+async function toggleCamaraGaraje() {
+  if (camGarajeActiva) { await detenerCamaraGaraje(); return; }
+  els.readerGaraje.hidden = false;
+  els.garajeCamaraBtn.textContent = '✕ Detener cámara';
+  els.garajeCamaraBtn.dataset.activa = 'true';
+  camGarajeActiva = true;
+  camGaraje = new Html5Qrcode('readerGaraje');
+  try {
+    await camGaraje.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 250, height: 150 } },
+      (texto) => { detenerCamaraGaraje(); procesarGaraje(texto.trim()); },
+      () => { /* fotograma sin código legible */ }
+    );
+  } catch (err) {
+    mensajeGaraje('No se pudo activar la cámara. Revisa los permisos del navegador.');
+    await detenerCamaraGaraje();
+  }
+}
+
+async function detenerCamaraGaraje() {
+  camGarajeActiva = false;
+  els.garajeCamaraBtn.textContent = '📷 Escanear con cámara';
+  els.garajeCamaraBtn.dataset.activa = 'false';
+  els.readerGaraje.hidden = true;
+  if (camGaraje) {
+    try { await camGaraje.stop(); camGaraje.clear(); } catch (e) { /* ya estaba detenida */ }
+    camGaraje = null;
+  }
+}
+
+els.garajeCamaraBtn.addEventListener('click', toggleCamaraGaraje);
+els.garajeForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!els.alarmaOverlay.hidden) return;
+  const v = els.garajeInput.value.trim();
+  if (v) procesarGaraje(v);
+});
+els.garajeFecha.addEventListener('change', () => {
+  els.garajeFicha.innerHTML = '';
+  els.garajeFicha.hidden = true;
+  cargarGaraje(true);
+});
+els.garajeHoyBtn.addEventListener('click', () => {
+  els.garajeFecha.value = hoyISO();
+  cargarGaraje(true);
+  els.garajeInput.focus();
+});
+els.tabGaraje.addEventListener('click', (e) => {
+  if (e.target.closest('[data-garaje-otra]')) {
+    els.garajeFicha.innerHTML = '';
+    els.garajeFicha.hidden = true;
+    if (!els.garajeInput.disabled) els.garajeInput.focus();
+    return;
+  }
+  if (e.target.closest('[data-garaje-cerrar]')) {
+    const c = document.getElementById('garajeFichaCruce');
+    if (c) { c.innerHTML = ''; c.hidden = true; }
+    return;
+  }
+  if (e.target.closest('[data-garaje-coinciden]')) { garajeCoincidenAbiertas = true; renderCruceGaraje(); return; }
+  const fila = e.target.closest('[data-garaje-awb]');
+  if (fila) { abrirFichaGaraje(decodeURIComponent(fila.dataset.garajeAwb), fila.dataset.garajeEstado || null, garajeVista === 'cruce' ? 'cruce' : 'escaneo'); return; }
+  if (e.target.closest('[data-garaje-terminar]')) { verCruceGaraje(); return; }
+  if (e.target.closest('[data-garaje-volver]')) { volverEscaneoGaraje(); return; }
+  if (e.target.closest('[data-garaje-actualizar]')) { cargarGaraje(true); return; }
+  const chip = e.target.closest('[data-garaje-filtro]');
+  if (chip) { garajeFiltro = chip.dataset.garajeFiltro; renderCruceGaraje(); return; }
+  const exp = e.target.closest('#garajeExportBtn');
+  if (exp) exportarCruceGaraje(exp);
+});
+
+// ============================================
 // TABS
 // ============================================
 els.tabs.forEach(tab => {
@@ -3004,14 +3759,17 @@ els.tabs.forEach(tab => {
     els.tabManifiestos.hidden = activo !== 'manifiestos';
     els.tabImportar.hidden    = activo !== 'importar';
     els.tabExportar.hidden    = activo !== 'exportar';
+    els.tabGaraje.hidden      = activo !== 'garaje';
     els.tabAlertas.hidden     = activo !== 'alertas';
     if (activo !== 'escanear' && camaraActiva) detenerCamara();
     if (activo !== 'consultar' && camConsultaActiva) detenerCamaraConsulta();
+    if (activo !== 'garaje' && camGarajeActiva) detenerCamaraGaraje();
     if (activo === 'consultar') els.consultaInput.focus();
     tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (activo === 'escanear') els.awbInput.focus();
     if (activo === 'manifiestos') buscarManifiestos();
     if (activo === 'exportar' && !exportDia) cargarDiaExportar();
+    if (activo === 'garaje') abrirPestanaGaraje();
     if (activo === 'alertas') renderAlertas();
   });
 });
@@ -3037,5 +3795,6 @@ cargarOperador();
 cargarAlertasCache();
 if (els.importFecha) els.importFecha.value = hoyISO();
 if (els.exportFecha) els.exportFecha.value = hoyISO();
+if (els.garajeFecha) els.garajeFecha.value = hoyISO();
 els.awbInput.focus();
 setInterval(actualizarProgreso, 30000);
